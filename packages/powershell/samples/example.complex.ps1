@@ -150,3 +150,19 @@ function Test-InlineBlocks {
 #endregion
 
 Test-InlineBlocks -Value 5
+
+# Parenteses fechados em linha de continuacao (1.2.7)
+# O @( aberto na primeira linha fecha em "}) } |": as linhas seguintes voltam ao nivel de origem.
+# O ) de um parentese aberto em linha de continuacao nao fecha o @( externo.
+$policy = [ordered]@{ Version = '2012-10-17'; Statement = @([ordered]@{ Effect = 'Allow'; Action = 's3:GetObject'
+            Resource = 'arn:aws:s3:::example-bucket/*' }) } |
+    ConvertTo-Json -Depth 5 -Compress
+
+$sorted = @(
+    (3, 1, 2 |
+        Sort-Object)
+    'fim'
+)
+
+Write-Output $policy
+Write-Output ($sorted -join ',')

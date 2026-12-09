@@ -40,15 +40,17 @@ export type QuoteState = QuoteKind | `${Exclude<QuoteKind, 'code'>}>${string}`;
 
 /**
  * Estado de indentação para o formatador PowerShell.
- * - `parenDepth`: Profundidade de parênteses multilinha pendentes (`(`, `@(`, `$(`, `param (`),
- *   usada para indentar o conteúdo interno e alinhar o `)` de fechamento com a linha que abriu.
+ * - `parenStack`: Parênteses multilinha pendentes (`(`, `@(`, `$(`, `param (`), do mais externo ao
+ *   mais interno. Cada item indica se o parêntese somou um nível de indentação: os abertos em uma
+ *   linha de continuação não somam, pois a continuação já indenta. Todo `)` fecha o parêntese do
+ *   topo e só remove um nível se ele tiver somado, então a conta fecha em qualquer combinação.
  */
 export interface IndentState {
   indent: number;
   inHeredoc: boolean;
   heredocEnd: string;
   continuation: boolean;
-  parenDepth: number;
+  parenStack: boolean[];
 }
 
 /**

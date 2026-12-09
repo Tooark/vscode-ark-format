@@ -4,6 +4,15 @@ All notable changes to the `ark-format-powershell` package are documented here.
 
 🌍 **Languages:** ![USA Flag](https://flagcdn.com/w20/us.png) **English (this file)** · [![Brazil Flag](https://flagcdn.com/w20/br.png) Português](https://github.com/Tooark/vscode-ark-format/blob/main/packages/powershell/CHANGELOG.pt-BR.md)
 
+## 1.2.7 - 2026-12-09
+
+- Package version bumped from `1.2.6` to `1.2.7`.
+- Fix: a parenthesis closed on a line that ends in `|` or a backtick (`@(@{ ...` closed in `}) } |`) was not counted, and every following line of the file stayed one level to the right.
+- Fix: the `)` of a parenthesis opened on a continuation line (`(Get-Item a |` followed by `Sort-Object)`) closed an outer multi-line `@(`, and the next line lost one level. Parentheses opened on a continuation line still add no level.
+- Example `samples/example.complex.ps1` with these cases.
+- New regression tests for the formatter and the indentation state.
+- Details: [notes/powershell1.2.7.md](https://raw.githubusercontent.com/Tooark/vscode-ark-format/main/notes/powershell1.2.7.md)
+
 ## 1.2.6 - 2026-11-21
 
 - Package version bumped from `1.2.5` to `1.2.6`.
