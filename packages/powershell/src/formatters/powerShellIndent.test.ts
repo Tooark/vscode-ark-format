@@ -19,7 +19,7 @@ describe('dedentBeforeLine', () => {
   it('dedents on closing parenthesis with pending multiline paren', () => {
     const st = createInitialState();
     st.indent = 1;
-    st.parenDepth = 1;
+    st.parenStack = [true];
     dedentBeforeLine(')', st);
     expect(st.indent).toBe(0);
   });
@@ -81,13 +81,13 @@ describe('dedentBeforeLine', () => {
   it('dedenta um nível para cada fechamento no início da linha', () => {
     const st = createInitialState();
     st.indent = 3;
-    st.parenDepth = 1;
+    st.parenStack = [true];
     dedentBeforeLine('})', st);
     expect(st.indent).toBe(1);
 
     indentAfterLine('})', st);
     expect(st.indent).toBe(1);
-    expect(st.parenDepth).toBe(0);
+    expect(st.parenStack).toHaveLength(0);
   });
 
   it('does not dedent on prefix words', () => {
@@ -140,35 +140,35 @@ describe('indentAfterLine', () => {
     const st = createInitialState();
     indentAfterLine('param (', st);
     expect(st.indent).toBe(1);
-    expect(st.parenDepth).toBe(1);
+    expect(st.parenStack).toHaveLength(1);
   });
 
   it('does not indent for single-line param declaration', () => {
     const st = createInitialState();
     indentAfterLine('param ([string]$Name)', st);
     expect(st.indent).toBe(0);
-    expect(st.parenDepth).toBe(0);
+    expect(st.parenStack).toHaveLength(0);
   });
 
   it('indents after multiline array open @(', () => {
     const st = createInitialState();
     indentAfterLine('$lista = @(', st);
     expect(st.indent).toBe(1);
-    expect(st.parenDepth).toBe(1);
+    expect(st.parenStack).toHaveLength(1);
   });
 
   it('indents after multiline subexpression open $(', () => {
     const st = createInitialState();
     indentAfterLine('$x = $(', st);
     expect(st.indent).toBe(1);
-    expect(st.parenDepth).toBe(1);
+    expect(st.parenStack).toHaveLength(1);
   });
 
   it('does not indent for single-line array', () => {
     const st = createInitialState();
     indentAfterLine("Tags = @('a', 'b')", st);
     expect(st.indent).toBe(0);
-    expect(st.parenDepth).toBe(0);
+    expect(st.parenStack).toHaveLength(0);
   });
 
   it('closing parenthesis at line start does not dedent twice (dedent happens before line)', () => {
@@ -177,7 +177,7 @@ describe('indentAfterLine', () => {
     dedentBeforeLine(')', st);
     indentAfterLine(')', st);
     expect(st.indent).toBe(0);
-    expect(st.parenDepth).toBe(0);
+    expect(st.parenStack).toHaveLength(0);
   });
 
   it('indents after opening brace', () => {
@@ -206,6 +206,52 @@ describe('indentAfterLine', () => {
     indentAfterLine('-ArgumentList `', st);
     expect(st.indent).toBe(1);
     expect(st.continuation).toBe(true);
+  });
+
+  it('closes a pending paren on a line ending with a pipe', () => {
+    const st = createInitialState();
+    indentAfterLine("@{ A = @(@{ B = 'x'", st);
+    expect(st.indent).toBe(3);
+    expect(st.parenStack).toHaveLength(1);
+    indentAfterLine("C = 'y' }) } |", st);
+    expect(st.parenStack).toHaveLength(0);
+    expect(st.indent).toBe(1);
+    expect(st.continuation).toBe(true);
+    indentAfterLine('ConvertTo-Json', st);
+    expect(st.indent).toBe(0);
+    expect(st.continuation).toBe(false);
+  });
+
+  it('tracks a paren opened on a continuation line without adding a level', () => {
+    const st = createInitialState();
+    indentAfterLine('$x = (Get-Item a |', st);
+    expect(st.parenStack).toEqual([false]);
+    expect(st.indent).toBe(1);
+    indentAfterLine('Sort-Object)', st);
+    expect(st.parenStack).toHaveLength(0);
+    expect(st.indent).toBe(0);
+  });
+
+  it('does not let the ) of a paren opened on a continuation line close an outer paren', () => {
+    const st = createInitialState();
+    indentAfterLine('$r = @(', st);
+    expect(st.indent).toBe(1);
+    indentAfterLine('(Get-Item a |', st);
+    expect(st.parenStack).toEqual([true, false]);
+    expect(st.indent).toBe(2);
+    indentAfterLine('Sort-Object)', st);
+    expect(st.parenStack).toEqual([true]);
+    expect(st.indent).toBe(1);
+    dedentBeforeLine(')', st);
+    expect(st.indent).toBe(0);
+  });
+
+  it('does not dedent a leading ) that closes a paren opened on a continuation line', () => {
+    const st = createInitialState();
+    st.indent = 1;
+    st.parenStack = [true, false];
+    dedentBeforeLine(') | Out-Null', st);
+    expect(st.indent).toBe(1);
   });
 
   it('removes continuation indent after non-continuation line', () => {
@@ -290,6 +336,6 @@ describe('saldo de chaves em linhas de continuação', () => {
     const st = createInitialState();
     indentAfterLine('Write-Host `{ `(', st);
     expect(st.indent).toBe(0);
-    expect(st.parenDepth).toBe(0);
+    expect(st.parenStack).toHaveLength(0);
   });
 });

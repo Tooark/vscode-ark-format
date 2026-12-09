@@ -32,6 +32,55 @@ function netBalance (text: string, open: string, close: string): number {
 }
 
 /**
+ * Função para aplicar à pilha os parênteses de uma linha, na ordem em que aparecem.
+ * Cada `(` empilha um item que indica se o parêntese soma um nível; cada `)` fecha o parêntese do
+ * topo e só remove um nível se ele tiver somado. Um `)` sem abertura pendente é ignorado e um
+ * parêntese escapado por crase (`` `( ``) não conta.
+ * @param text O texto de controle da linha (apenas código).
+ * @param stack A pilha de parênteses pendentes, alterada no lugar.
+ * @param indents Se os parênteses abertos nesta linha somam um nível.
+ * @returns A variação de nível causada pelos parênteses da linha.
+ */
+function applyParens (text: string, stack: boolean[], indents: boolean): number {
+  let delta = 0;
+
+  // Percorre os caracteres empilhando aberturas e desempilhando fechamentos
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+
+    if (ch === '`') {
+      i++;
+    } else if (ch === '(') {
+      stack.push(indents);
+      delta += indents ? 1 : 0;
+    } else if (ch === ')' && stack.length > 0) {
+      delta -= stack.pop() ? 1 : 0;
+    }
+  }
+
+  return delta;
+}
+
+/**
+ * Função para contar quantos dos parênteses mais internos da pilha somaram um nível.
+ * Usada para os `)` que iniciam uma linha: só os que fecham um parêntese que somou um nível
+ * reduzem a indentação da própria linha.
+ * @param stack A pilha de parênteses pendentes.
+ * @param count Quantos parênteses do topo considerar.
+ * @returns A quantidade de parênteses, entre os `count` do topo, que somaram um nível.
+ */
+function countIndentingParens (stack: readonly boolean[], count: number): number {
+  let total = 0;
+
+  // Percorre a pilha do topo para a base, no máximo `count` itens
+  for (let i = stack.length - 1; i >= 0 && i >= stack.length - count; i--) {
+    total += stack[i] ? 1 : 0;
+  }
+
+  return total;
+}
+
+/**
  * Função para contar os fechamentos (`}` e `)`) que iniciam uma linha, como em `}`, `})` ou `))`.
  * Esses fechamentos alinham a linha com a que abriu o bloco, por isso reduzem o nível antes de a
  * linha ser escrita.
@@ -66,7 +115,7 @@ export function createInitialState (): IndentState {
     inHeredoc: false,
     heredocEnd: '',
     continuation: false,
-    parenDepth: 0
+    parenStack: []
   };
 }
 
@@ -102,10 +151,10 @@ export function dedentBeforeLine (trimmed: string, st: IndentState): void {
 
   // Alinha os fechamentos no início da linha: cada `}` fecha um bloco e cada `)` fecha um
   // parêntese multilinha (arrays `@(...)`, subexpressões `$(...)`, chamadas com argumentos
-  // quebrados e blocos `param (...)`). A profundidade rastreada evita dedentar em `)` sem
-  // abertura pendente.
+  // quebrados e blocos `param (...)`). Só dedentam os `)` que fecham um parêntese que somou um
+  // nível; um `)` sem abertura pendente não dedenta.
   const leading = countLeadingClosers(trimmed);
-  const closes = leading.braces + Math.min(leading.parens, st.parenDepth);
+  const closes = leading.braces + countIndentingParens(st.parenStack, leading.parens);
 
   if (closes > 0) {
     st.indent = Math.max(0, st.indent - closes);
@@ -139,8 +188,22 @@ export function indentAfterLine (trimmed: string, st: IndentState): void {
   // em uma linha terminada em crase ou `|` e fechado na linha seguinte precisa fechar a conta.
   st.indent = Math.max(0, st.indent + netBalance(trimmed, '{', '}') + leading.braces);
 
+  const continues = isLineContinuation(trimmed);
+
+  // Parênteses multilinha: `(`, `@(` ou `$(` abertos sem fechamento na mesma linha
+  // (arrays, subexpressões, chamadas com argumentos quebrados, blocos `param (...)`)
+  // aumentam o nível para o conteúdo interno; fechamentos correspondentes reduzem.
+  // Os abertos em uma linha de continuação não somam nível, pois a continuação já indenta,
+  // mas entram na pilha: assim o `)` deles não fecha um `@(` externo. Os fechamentos contam
+  // em qualquer linha: um `@(` fechado em uma linha terminada em `|` ou crase (`}) } |`) não
+  // deixa o nível aberto até o fim do arquivo.
+  const leadingParens = countIndentingParens(st.parenStack, leading.parens);
+  const parenDelta = applyParens(trimmed, st.parenStack, !continues);
+
+  st.indent = Math.max(0, st.indent + parenDelta + leadingParens);
+
   // Continuação de linha — mantém o estado de indentação para a próxima linha
-  if (isLineContinuation(trimmed)) {
+  if (continues) {
     // Primeira linha de continuação — adiciona indentação para a próxima linha
     if (!st.continuation) {
       st.indent += 1;
@@ -155,17 +218,4 @@ export function indentAfterLine (trimmed: string, st: IndentState): void {
     st.indent = Math.max(0, st.indent - 1);
     st.continuation = false;
   }
-
-  const leadingParens = Math.min(leading.parens, st.parenDepth);
-
-  // Parênteses multilinha: `(`, `@(` ou `$(` abertos sem fechamento na mesma linha
-  // (arrays, subexpressões, chamadas com argumentos quebrados, blocos `param (...)`)
-  // aumentam o nível para o conteúdo interno; fechamentos correspondentes reduzem.
-  const parenBalance = netBalance(trimmed, '(', ')');
-
-  // Fecha no máximo a profundidade pendente, ignorando `)` sem abertura rastreada
-  const parenDelta = parenBalance < 0 ? -Math.min(-parenBalance, st.parenDepth) : parenBalance;
-
-  st.parenDepth += parenDelta;
-  st.indent = Math.max(0, st.indent + parenDelta + leadingParens);
 }

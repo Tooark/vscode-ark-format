@@ -823,3 +823,65 @@ describe('PowerShellFormatter.formatText: chaves em linhas de continuação', ()
     expect(format(flattened)).toBe(expected);
   });
 });
+
+describe('PowerShellFormatter.formatText: parênteses em linhas de continuação', () => {
+  it('fecha o @( aberto em linha comum quando o fechamento está em linha terminada em |', () => {
+    const input = [
+      "@{ Version='2012-10-17'; Statement=@(@{ Effect='Allow'; Action='s3:GetObject'",
+      "   Resource='arn:aws:s3:::example-bucket/*' }) } |",
+      ' ConvertTo-Json -Depth 5 | Set-Content policy.json -Encoding ascii',
+      '$p = aws iam create-policy --policy-name example --policy-document file://policy.json',
+      'aws iam attach-role-policy --role-name example-role --policy-arn $p',
+      '',
+    ].join('\n');
+
+    const expected = [
+      "@{ Version='2012-10-17'; Statement=@(@{ Effect='Allow'; Action='s3:GetObject'",
+      "      Resource='arn:aws:s3:::example-bucket/*' }) } |",
+      '  ConvertTo-Json -Depth 5 | Set-Content policy.json -Encoding ascii',
+      '$p = aws iam create-policy --policy-name example --policy-document file://policy.json',
+      'aws iam attach-role-policy --role-name example-role --policy-arn $p',
+      '',
+    ].join('\n');
+
+    expect(format(input)).toBe(expected);
+    expect(format(expected)).toBe(expected);
+  });
+
+  it('não deixa o ) de um parêntese aberto em linha de continuação fechar o @( externo', () => {
+    const expected = [
+      'function Test {',
+      '  $r = @(',
+      '    (Get-Item a |',
+      '      Sort-Object)',
+      "    'x'",
+      '  )',
+      '  Write-Host after',
+      '}',
+      'Write-Host end',
+      '',
+    ].join('\n');
+
+    const flattened = expected.split('\n').map((line) => line.trimStart()).join('\n');
+
+    expect(format(flattened)).toBe(expected);
+    expect(format(expected)).toBe(expected);
+  });
+
+  it('fecha o parêntese no meio de uma linha terminada em crase', () => {
+    const expected = [
+      'function Test {',
+      '  $x = @(1, 2,',
+      '    3) | Sort-Object `',
+      '    -Descending',
+      '  Write-Host after',
+      '}',
+      '',
+    ].join('\n');
+
+    const flattened = expected.split('\n').map((line) => line.trimStart()).join('\n');
+
+    expect(format(flattened)).toBe(expected);
+    expect(format(expected)).toBe(expected);
+  });
+});
