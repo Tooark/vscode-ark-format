@@ -96,7 +96,7 @@ jobs:
       # The Trivy gate fails on fixable HIGH/CRITICAL findings. Reports are
       # uploaded as an artifact by the action itself, even when a gate trips.
       - name: Run security scan
-        uses: Tooark/action-security-scanner@047a073afabb892e7b2ad45dcefab0a3b2f7eae9 # v1.6.0
+        uses: Tooark/action-security-scanner@256df7c48490f4f9c5387a4ac51108dc2d3d5c62 # v1.6.1
         with:
           skip-lint: "true" # this repo has no Dockerfile for Hadolint to lint
           artifact-name: security-reports-${{ github.run_id }}
