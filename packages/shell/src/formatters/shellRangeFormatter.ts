@@ -3,8 +3,8 @@ import { QuoteState, ShellRangeFormatterOptions } from './types';
 import { buildRangeEdits } from '@tooark/ark-format-shared/edits';
 import { normalizeToLf, trimTrailingWhitespace, reduceBlankLines, updateIndentAfterLineWithContinuation } from './utils';
 import { applyShellSpacing, toShellSpacingConfig } from './shellSpacing';
-import { continuesOnNextLine, createInitialState, dedentBeforeLine, indentAfterLine } from './shellIndent';
-import { detectHeredocInCode, getCodePartsOnly, getQuoteModeAfterLine } from './shellLex';
+import { continuesOnNextLine, createInitialState, dedentBeforeLine, getCodeForIndent, indentAfterLine } from './shellIndent';
+import { detectHeredocInCode, getQuoteModeAfterLine } from './shellLex';
 
 /**
  * Classe para formatar um intervalo de texto em um documento do Visual Studio Code usando as opções fornecidas.
@@ -113,6 +113,7 @@ export class ShellRangeFormatter {
     // Cria um estado inicial para o processo de formatação, incorporando o baseIndent calculado do contexto do documento
     const st = createInitialState();
     st.indent = this.opts.baseIndent;
+    st.continuationBlocks = [...(this.opts.continuationBlocks ?? [])];
 
     // Itera sobre cada linha do texto selecionado
     for (const raw of rawLines) {
@@ -198,7 +199,7 @@ export class ShellRangeFormatter {
    * @returns O texto de controle da linha, já trimado.
    */
   private controlTextFor (raw: string, quoteMode: QuoteState): string {
-    const codeParts = getCodePartsOnly(raw, quoteMode).trim();
+    const codeParts = getCodeForIndent(raw, quoteMode).trim();
 
     // Preserva sinal de continuação no texto de controle mesmo quando ocorre dentro de string multilinha.
     if (continuesOnNextLine(raw, quoteMode)) {

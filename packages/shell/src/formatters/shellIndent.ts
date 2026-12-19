@@ -1,5 +1,5 @@
 import { hasContinuationLine } from '@tooark/ark-format-shared/indent';
-import { findCommentStartInLine, isFullLineComment, isShebang } from './shellLex';
+import { findCommentStartInLine, getCodePartsOnly, isFullLineComment, isShebang } from './shellLex';
 import { IndentState, QuoteState } from './types';
 
 // Limites de palavra shell. Uma palavra só termina em espaço ou metacaractere (`;&|()<>`), e não em
@@ -44,6 +44,18 @@ const BREAKSW_START_RE = new RegExp(`^breaksw${WORD_END}`);
 const THEN_WORD_RE = new RegExp(`${WORD_START}then${WORD_END}`);
 const FI_WORD_RE = new RegExp(`${WORD_START}fi${WORD_END}`);
 const INLINE_IF_END_RE = new RegExp(`;\\s*(?:fi|endif)${WORD_END}`);
+// Primeira palavra de uma linha de continuação quando ela está em posição de comando (ver commandStartOf).
+// Só a primeira palavra da linha conta: em `a |` + `b | while read x; do` ou `cmd \` + `arg || {`,
+// o comando da linha começou antes do bloco e o fechamento fica no nível do início do comando.
+const COMPOUND_START_RE = new RegExp(`^(?:if|while|until|for|select|case)${IF_WORD_END}`);
+const COMPOUND_HEADER_START_RE = new RegExp(`^(?:if|until|for|select)${IF_WORD_END}`);
+const GROUP_START_LINE_RE = new RegExp(`^\\{${END_AFTER_WORD}`);
+// Operador no início da linha (`| while ...` após `cmd \`) e no fim dela, com `\` opcional (`cmd | \`).
+const LEADING_OPERATOR_PREFIX_RE = /^(?:\|\||&&|\|&?)\s*/;
+const TRAILING_OPERATOR_RE = /(?:\||&&)(?:\s*\\)*\s*$/;
+const LEADING_OPERATOR_RE = /^\s*[|&]/;
+// Marcador que ocupa o lugar de uma string removida do início da linha (ver getCodeForIndent).
+const LEADING_STRING_MARK = '""';
 const CASE_STACK_BY_STATE = new WeakMap<IndentState, boolean[]>();
 
 /**
@@ -145,6 +157,90 @@ function closesIfBodyInlineOnCurrentLine (trimmed: string): boolean {
 }
 
 /**
+ * Função para obter o comando que começa em uma linha de continuação, quando a primeira palavra dela
+ * está em posição de comando: depois de um operador no fim da linha anterior (`cmd |`, `cmd &&`) ou
+ * no início da própria linha (`| while ...` após `cmd \`). Depois de um `\` simples, a primeira
+ * palavra é um argumento do comando anterior (`echo waiting \` + `for server`), e não uma palavra reservada.
+ * @param trimmed A linha de código já trimada (sem espaços em branco no início e no fim).
+ * @param st O estado atual de indentação.
+ * @returns O texto a partir da primeira palavra em posição de comando, ou `null` se ela for um argumento.
+ */
+function commandStartOf (trimmed: string, st: IndentState): string | null {
+  const operator = LEADING_OPERATOR_PREFIX_RE.exec(trimmed);
+
+  if (operator) {
+    return trimmed.slice(operator[0].length);
+  }
+
+  return st.continuationAfterOperator ? trimmed : null;
+}
+
+/**
+ * Função para verificar se a linha começa com um comando composto: `while`, `until`, `for`,
+ * `select`, `if` ou `case` como primeira palavra, ou um grupo `{` sozinho na linha.
+ * Distingue `cmd |` + `while read x; do`, em que o laço começa na linha continuada, de `if a &&` +
+ * `b; then`, em que o `then` pertence ao `if` da primeira linha do comando.
+ * @param trimmed A linha de código já trimada (sem espaços em branco no início e no fim).
+ * @param st O estado atual de indentação.
+ * @returns `true` se a linha começar com um comando composto, `false` caso contrário.
+ */
+function startsCompoundCommand (trimmed: string, st: IndentState): boolean {
+  const command = commandStartOf(trimmed, st);
+
+  return command !== null && (COMPOUND_START_RE.test(command) || GROUP_START_LINE_RE.test(command));
+}
+
+/**
+ * Função para verificar se a linha inicia um `for`, `until`, `select` ou `if` e não traz o `do`/`then`
+ * dele, que então é esperado na linha seguinte. O `while` não entra aqui: sem `do`, ele já abre um
+ * nível (ver `whileAwaitingDo`).
+ * @param trimmed A linha de código já trimada (sem espaços em branco no início e no fim).
+ * @param st O estado atual de indentação.
+ * @returns `true` se a linha for apenas o cabeçalho de um comando composto, `false` caso contrário.
+ */
+function isCompoundHeaderAwaitingOpener (trimmed: string, st: IndentState): boolean {
+  const command = commandStartOf(trimmed, st);
+
+  return command !== null && COMPOUND_HEADER_START_RE.test(command) && !DO_WORD_RE.test(trimmed) && !THEN_WORD_RE.test(trimmed);
+}
+
+/**
+ * Função para retomar a continuação quando a linha atual fecha um bloco aberto na última linha de um
+ * comando continuado. Deve ser chamada depois de o fechamento (`done`, `fi`, `esac`, `}`) remover o
+ * nível do bloco: nesse ponto `st.indent` é o nível da linha que abriu o bloco.
+ * Com a continuação retomada, o nível dela é removido depois da linha (`done`) ou mantido para as
+ * linhas seguintes do mesmo comando (`done |` seguido de `sort`).
+ * @param st O estado atual de indentação.
+ * @returns `true` se a linha fechou um bloco aberto em linha de continuação, `false` caso contrário.
+ */
+function resumeContinuationAfterBlock (st: IndentState): boolean {
+  const blocks = st.continuationBlocks;
+
+  if (!blocks) {
+    return false;
+  }
+
+  // Uma continuação pode ter ficado pendente no corpo do bloco (ex.: comando continuado cuja última
+  // linha é só uma string ou um comentário). O nível dela não faz parte do nível do fechamento.
+  const level = st.continuation ? st.indent - 1 : st.indent;
+
+  // Descarta blocos mais profundos que o nível atual: só sobram em entrada com blocos desbalanceados.
+  while (blocks.length > 0 && blocks[blocks.length - 1] > level) {
+    blocks.pop();
+  }
+
+  if (blocks.length === 0 || blocks[blocks.length - 1] !== level) {
+    return false;
+  }
+
+  blocks.pop();
+  st.indent = level;
+  st.continuation = true;
+
+  return true;
+}
+
+/**
  * Função para criar o estado inicial de indentação.
  * @returns O estado inicial de indentação.
  */
@@ -180,6 +276,26 @@ export function continuesOnNextLine (raw: string, quoteMode: QuoteState = 'code'
   const commentStart = findCommentStartInLine(raw, quoteMode);
 
   return isLineContinuation((commentStart === -1 ? raw : raw.slice(0, commentStart)).trim());
+}
+
+/**
+ * Função para obter as partes de código de uma linha (fora de aspas) usadas nas decisões de indentação.
+ * Como as strings são removidas, `"texto" || {` ficaria igual a uma linha que começa com o operador
+ * (`|| {`, `| while read x; do`). Nesse caso um marcador ocupa o lugar da string, para o operador não
+ * ser lido como o início da linha.
+ * @param raw A linha original (sem trim).
+ * @param quoteMode O estado de aspas vindo da linha anterior.
+ * @returns As partes de código da linha, com o marcador quando uma string antecede o operador inicial.
+ */
+export function getCodeForIndent (raw: string, quoteMode: QuoteState = 'code'): string {
+  const code = getCodePartsOnly(raw, quoteMode);
+
+  // A linha só começa com o operador quando ele é o primeiro caractere do texto original, em código normal
+  if (LEADING_OPERATOR_RE.test(code) && !(quoteMode === 'code' && LEADING_OPERATOR_RE.test(raw))) {
+    return `${LEADING_STRING_MARK} ${code.trimStart()}`;
+  }
+
+  return code;
 }
 
 /**
@@ -243,6 +359,7 @@ export function dedentBeforeLine (trimmed: string, st: IndentState): void {
   // Blocos de controle
   if (IF_END_START_RE.test(trimmed)) {
     st.indent = Math.max(0, st.indent - 1);
+    resumeContinuationAfterBlock(st);
 
     return;
   }
@@ -250,6 +367,7 @@ export function dedentBeforeLine (trimmed: string, st: IndentState): void {
   // Blocos de loop - suporte legado tcsh (foreach/while)
   if (LOOP_END_START_RE.test(trimmed)) {
     st.indent = Math.max(0, st.indent - 1);
+    resumeContinuationAfterBlock(st);
 
     return;
   }
@@ -268,6 +386,7 @@ export function dedentBeforeLine (trimmed: string, st: IndentState): void {
 
     st.indent = Math.max(0, st.indent - 1);
     syncCaseFlagsFromStack(st, caseStack);
+    resumeContinuationAfterBlock(st);
 
     return;
   }
@@ -282,6 +401,7 @@ export function dedentBeforeLine (trimmed: string, st: IndentState): void {
   // Blocos de código
   if (/^\}/.test(trimmed)) {
     st.indent = Math.max(0, st.indent - 1);
+    resumeContinuationAfterBlock(st);
 
     return;
   }
@@ -290,12 +410,13 @@ export function dedentBeforeLine (trimmed: string, st: IndentState): void {
 /**
  * Função para ajustar a indentação após processar uma linha de código.
  * Esta função verifica se a linha atual é um iniciador de bloco (como `if`, `for`, `case`, etc.) e, se for, aumenta a indentação para a próxima linha.
+ * Quando a linha é a última de um comando continuado e um comando composto começa nela e fica
+ * aberto (`cmd |` seguido de `while ...; do`), o nível da continuação é mantido até o fechamento
+ * do bloco, para o corpo ficar um nível à direita da linha que o abriu e o fechamento alinhado a ela.
  * @param trimmed A linha de código já trimada (sem espaços em branco no início e no fim).
  * @param st O estado atual de indentação.
  */
 export function indentAfterLine (trimmed: string, st: IndentState): void {
-  const caseStack = getCaseStack(st);
-
   // Shebang e linhas vazias não afetam a indentação
   if (isShebang(trimmed) || trimmed === '') {
     return;
@@ -308,6 +429,9 @@ export function indentAfterLine (trimmed: string, st: IndentState): void {
 
   // Continuação de linha — mantém o estado de indentação para a próxima linha
   if (isLineContinuation(trimmed)) {
+    st.compoundAwaitingOpener = false;
+    st.continuationAfterOperator = TRAILING_OPERATOR_RE.test(trimmed);
+
     // Primeira linha de continuação — adiciona indentação para a próxima linha
     if (!st.continuation) {
       st.indent += 1;
@@ -317,15 +441,62 @@ export function indentAfterLine (trimmed: string, st: IndentState): void {
     return;
   }
 
+  const endsContinuation = st.continuation;
+  const awaitedOpener = Boolean(st.compoundAwaitingOpener);
+
+  st.compoundAwaitingOpener = false;
+
   // Fim da continuação — remove a indentação temporária após esta linha ser processada
   if (st.continuation) {
     st.indent = Math.max(0, st.indent - 1);
     st.continuation = false;
   }
 
+  const indentBeforeBlocks = st.indent;
+
+  applyBlockRulesAfterLine(trimmed, st);
+
+  // As regras abaixo só valem para a última linha de um comando continuado
+  if (!endsContinuation) {
+    return;
+  }
+
+  // Bloco aberto por um comando composto que começa na linha continuada (ou cujo cabeçalho veio na
+  // linha anterior): o nível da continuação vale até o fechamento do bloco (resumeContinuationAfterBlock).
+  if (st.indent > indentBeforeBlocks && (awaitedOpener || startsCompoundCommand(trimmed, st))) {
+    (st.continuationBlocks ??= []).push(indentBeforeBlocks + 1);
+    st.indent += 1;
+
+    return;
+  }
+
+  // Cabeçalho sem o `do`/`then` (`for x in a b` com o `do` na linha seguinte): a continuação
+  // segue até a próxima linha de código, para o `do`/`then` ficar no nível do cabeçalho.
+  if (st.indent === indentBeforeBlocks && isCompoundHeaderAwaitingOpener(trimmed, st)) {
+    st.indent += 1;
+    st.continuation = true;
+    st.compoundAwaitingOpener = true;
+  }
+}
+
+/**
+ * Função para aplicar as regras de abertura e fechamento de blocos após processar uma linha de código
+ * que não continua na linha seguinte.
+ * @param trimmed A linha de código já trimada (sem espaços em branco no início e no fim).
+ * @param st O estado atual de indentação.
+ */
+function applyBlockRulesAfterLine (trimmed: string, st: IndentState): void {
+  const caseStack = getCaseStack(st);
+
   // Verifica se a linha fecha um bloco de corpo de `if` ou `elif` que foi aberto na mesma linha
   if (closesIfBodyInlineOnCurrentLine(trimmed)) {
     st.indent = Math.max(0, st.indent - 1);
+
+    // O `fi` no fim da linha também pode fechar um bloco aberto em linha de continuação
+    if (resumeContinuationAfterBlock(st)) {
+      st.indent = Math.max(0, st.indent - 1);
+      st.continuation = false;
+    }
   }
 
   // Blocos de controle - bloco case
