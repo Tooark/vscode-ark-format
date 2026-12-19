@@ -4,6 +4,18 @@ All notable changes to the `ark-format-shell` package are documented here.
 
 🌍 **Languages:** ![USA Flag](https://flagcdn.com/w20/us.png) **English (this file)** · [![Brazil Flag](https://flagcdn.com/w20/br.png) Português](https://github.com/Tooark/vscode-ark-format/blob/main/packages/shell/CHANGELOG.pt-BR.md)
 
+## 1.0.17 - 2026-12-19
+
+- Package version bumped from `1.0.16` to `1.0.17`.
+- Fix: a block that starts on a continuation line lost one level. In `find ... |` followed by `while ...; do`, the body stayed at the level of the `while` and `done` went one level to its left. The body now goes one level deeper than the line that opened the block, and `done`, `fi`, `esac` or `}` is aligned with that line. It applies when the first word after `|`, `&&` or `||` is `while`, `until`, `for`, `select`, `if`, `case` or `{`, including `cmd \` followed by `| while ...; do`.
+- Fix: in the same case with the `do` or `then` on the next line (`cmd &&` followed by `for x in a b` and `do`), the `do`/`then` went back to the level of the first line. It now stays at the level of the header.
+- A closing line that continues the command, such as `done |` followed by `sort`, keeps the next line at the continuation level.
+- No change for blocks whose header only ends on the continuation line (`for w in a \` followed by `b; do`, `if [ -f a ] &&` followed by `[ -f b ]; then`), for one-line loops, for a block that follows another command on that line (`b | while read x; do`, `"$arg" || {`), or for a word after a plain `\` (`echo waiting \` followed by `for server`).
+- Selection formatting takes into account a block opened on a continuation line before the selection.
+- Example `samples/example.bash` with blocks that start on a continuation line.
+- New regression tests in the document and range formatters, in the indentation state and in the context computed for a selection.
+- Details: [notes/shell1.0.17.md](https://raw.githubusercontent.com/Tooark/vscode-ark-format/main/notes/shell1.0.17.md)
+
 ## 1.0.16 - 2026-11-21
 
 - Package version bumped from `1.0.15` to `1.0.16`.

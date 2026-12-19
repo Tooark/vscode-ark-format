@@ -206,6 +206,48 @@ describe('ShellRangeFormatter issue #39', () => {
   });
 });
 
+describe('ShellRangeFormatter: block opened on a continuation line', () => {
+  it('rebuilds the indentation of a block that follows a pipe', () => {
+    const expected = [
+      'f() {',
+      '  find . -print0 |',
+      '    while IFS= read -r -d \'\' path; do',
+      '      echo "$path"',
+      '    done |',
+      '    sort',
+      '  cmd &&',
+      '    for x in a b',
+      '    do',
+      '      echo "$x"',
+      '    done',
+      '  git askyesno \\',
+      '    "Download?" || {',
+      '    return 1',
+      '  }',
+      '}',
+    ].join('\n');
+
+    const flattened = expected.split('\n').map((line) => line.trimStart()).join('\n');
+
+    expect(formatRange(flattened, { reindent: true, baseIndent: 0 })).toBe(expected);
+    expect(formatRange(expected, { reindent: true, baseIndent: 0 })).toBe(expected);
+  });
+
+  it('closes a block opened before the selection (continuationBlocks from the document context)', () => {
+    const input = 'echo "$path"\ndone\necho after';
+    const result = formatRange(input, { reindent: true, baseIndent: 2, continuationBlocks: [1] });
+
+    expect(result).toBe('    echo "$path"\n  done\necho after');
+  });
+
+  it('does not change the options received', () => {
+    const continuationBlocks = [1];
+
+    formatRange('done\necho after', { reindent: true, baseIndent: 2, continuationBlocks });
+    expect(continuationBlocks).toEqual([1]);
+  });
+});
+
 describe('ShellRangeFormatter.formatRange', () => {
   it('returns edits when formatting changes the selection', () => {
     const formatter = new ShellRangeFormatter(defaultOpts);

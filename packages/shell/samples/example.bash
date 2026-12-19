@@ -135,3 +135,32 @@ while [ "$n" -lt 2 ]; do n=$((n + 1)); done
 echo "n: $n"
 }
 countdown
+
+# A block that starts on a continuation line: when the first word after "|", "&&" or "||"
+# is "while", "until", "for", "if", "case" or "{", the body goes one level deeper than
+# that line and "done", "fi", "esac" or "}" is aligned with it.
+list_widgets(){
+printf '%s\n' forward-word end-of-line backward-word |
+while IFS= read -r widget;do
+echo "widget: $widget"
+done |
+sort
+
+printf '%s\n' one two \
+| while IFS= read -r item;do
+echo "item: $item"
+done
+
+[ "$#" -gt 0 ] &&
+for arg in "$@"
+do
+echo "arg: $arg"
+done
+
+# This "do" belongs to the "for" of the first line, so the body stays one level deep
+for word in alpha \
+beta;do
+echo "word: $word"
+done
+}
+list_widgets "Ark" "Format"

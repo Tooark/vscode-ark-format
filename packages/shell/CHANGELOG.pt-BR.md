@@ -4,6 +4,18 @@ Todas as mudanças relevantes do pacote `ark-format-shell` estão documentadas a
 
 🌍 **Idiomas:** [![USA Flag](https://flagcdn.com/w20/us.png) English](https://github.com/Tooark/vscode-ark-format/blob/main/packages/shell/CHANGELOG.md) · ![Brazil Flag](https://flagcdn.com/w20/br.png) **Português (este arquivo)**
 
+## 1.0.17 - 2026-12-19
+
+- Versão do pacote atualizada de `1.0.16` para `1.0.17`.
+- Correção: um bloco que começa em uma linha de continuação perdia um nível. Em `find ... |` seguido de `while ...; do`, o corpo ficava no nível do `while` e o `done` ia um nível à esquerda dele. O corpo passa a ficar um nível à direita da linha que abriu o bloco, e o `done`, `fi`, `esac` ou `}` fica alinhado a ela. Vale quando a primeira palavra depois de `|`, `&&` ou `||` é `while`, `until`, `for`, `select`, `if`, `case` ou `{`, inclusive em `cmd \` seguido de `| while ...; do`.
+- Correção: no mesmo caso com o `do` ou o `then` na linha seguinte (`cmd &&` seguido de `for x in a b` e `do`), o `do`/`then` voltava ao nível da primeira linha. Ele passa a ficar no nível do cabeçalho.
+- Uma linha de fechamento que continua o comando, como `done |` seguido de `sort`, mantém a linha seguinte no nível da continuação.
+- Nada muda para blocos cujo cabeçalho só termina na linha de continuação (`for w in a \` seguido de `b; do`, `if [ -f a ] &&` seguido de `[ -f b ]; then`), para laços de uma linha, para um bloco que vem depois de outro comando nessa linha (`b | while read x; do`, `"$arg" || {`), nem para uma palavra depois de um `\` simples (`echo waiting \` seguido de `for server`).
+- A formatação de seleção leva em conta um bloco aberto em linha de continuação antes da seleção.
+- Exemplo `samples/example.bash` com blocos que começam em uma linha de continuação.
+- Novos testes de regressão nos formatadores de documento e de seleção, no estado de indentação e no contexto calculado para uma seleção.
+- Detalhes: [notes/shell1.0.17.md](https://raw.githubusercontent.com/Tooark/vscode-ark-format/main/notes/shell1.0.17.md)
+
 ## 1.0.16 - 2026-11-21
 
 - Versão do pacote atualizada de `1.0.15` para `1.0.16`.

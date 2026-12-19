@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { continuesOnNextLine, createInitialState, dedentBeforeLine, indentAfterLine, isLineContinuation } from './shellIndent';
+import { continuesOnNextLine, createInitialState, dedentBeforeLine, getCodeForIndent, indentAfterLine, isLineContinuation } from './shellIndent';
 
 describe('isLineContinuation', () => {
   it('detects trailing backslash', () => {
@@ -574,6 +574,213 @@ describe('while without "do" at the end of the line', () => {
     expect(st.indent).toBe(1);
     dedentBeforeLine('do', st);
     expect(st.indent).toBe(1);
+  });
+});
+
+describe('block opened on a continuation line', () => {
+  /** Processa as linhas em sequência e devolve o nível em que cada uma seria escrita. */
+  const levelsOf = (lines: string[], st = createInitialState()): number[] => lines.map((line) => {
+    dedentBeforeLine(line, st);
+    const level = st.indent;
+    indentAfterLine(line, st);
+
+    return level;
+  });
+
+  it('keeps the continuation level until the block is closed', () => {
+    const st = createInitialState();
+
+    indentAfterLine('find . |', st);
+    expect(st.indent).toBe(1);
+    expect(st.continuation).toBe(true);
+
+    indentAfterLine('while read -r p; do', st);
+    expect(st.indent).toBe(2);
+    expect(st.continuation).toBe(false);
+    expect(st.continuationBlocks).toEqual([1]);
+
+    dedentBeforeLine('done', st);
+    expect(st.indent).toBe(1);
+    expect(st.continuation).toBe(true);
+    expect(st.continuationBlocks).toEqual([]);
+
+    indentAfterLine('done', st);
+    expect(st.indent).toBe(0);
+    expect(st.continuation).toBe(false);
+  });
+
+  it('resumes the continuation when the closing line continues the command', () => {
+    const st = createInitialState();
+
+    expect(levelsOf(['cmd |', 'while read l; do', 'echo', 'done |', 'sort', 'echo after'], st)).toEqual([0, 1, 2, 1, 1, 0]);
+    expect(st.continuation).toBe(false);
+    expect(st.continuationBlocks).toEqual([]);
+  });
+
+  it.each([
+    ['fi', ['cmd &&', 'if a; then', 'b', 'else', 'c', 'fi', 'after'], [0, 1, 2, 1, 2, 1, 0]],
+    ['esac', ['cmd |', 'case x in', 'a)', 'b', ';;', 'esac', 'after'], [0, 1, 2, 3, 2, 1, 0]],
+    ['}', ['cmd |', '{', 'a', '}', 'after'], [0, 1, 2, 1, 0]],
+    ['inline fi', ['cmd &&', 'if a; then', 'b; fi', 'after'], [0, 1, 2, 0]],
+    ['end (tcsh)', ['cmd |', 'while (1)', 'a', 'end', 'after'], [0, 1, 2, 1, 0]],
+  ])('closes the block on "%s"', (_closer, lines, levels) => {
+    expect(levelsOf(lines)).toEqual(levels);
+  });
+
+  it('does not close the block on "else", "elif" or ";;"', () => {
+    const st = createInitialState();
+
+    levelsOf(['cmd &&', 'if a; then', 'b', 'elif c; then', 'd', 'else'], st);
+    expect(st.continuationBlocks).toEqual([1]);
+    expect(st.continuation).toBe(false);
+  });
+
+  it('tracks one item per nested block', () => {
+    const st = createInitialState();
+
+    levelsOf(['a |', 'while read x; do', 'b |', 'while read y; do'], st);
+    expect(st.indent).toBe(4);
+    expect(st.continuationBlocks).toEqual([1, 3]);
+
+    expect(levelsOf(['c', 'done', 'mid', 'done', 'after'], st)).toEqual([4, 3, 2, 1, 0]);
+    expect(st.continuationBlocks).toEqual([]);
+  });
+
+  it.each([
+    ['for x in a b', 'do', 'done'],
+    ['until a', 'do', 'done'],
+    ['select x in a b', 'do', 'done'],
+    ['if a', 'then', 'fi'],
+  ])('waits for the opener on the line after the header "%s"', (header, opener, closer) => {
+    const st = createInitialState();
+
+    indentAfterLine('cmd &&', st);
+    indentAfterLine(header, st);
+    expect(st.indent).toBe(1);
+    expect(st.continuation).toBe(true);
+    expect(st.compoundAwaitingOpener).toBe(true);
+
+    expect(levelsOf([opener, 'body', closer, 'after'], st)).toEqual([1, 2, 1, 0]);
+    expect(st.compoundAwaitingOpener).toBe(false);
+  });
+
+  it('gives up waiting for the opener when the next line does not open a block', () => {
+    const st = createInitialState();
+
+    expect(levelsOf(['cmd &&', 'if a', 'b', 'then', 'c', 'fi', 'after'], st)).toEqual([0, 1, 1, 0, 1, 0, 0]);
+    expect(st.continuationBlocks ?? []).toEqual([]);
+  });
+
+  it('handles "while" with "do" on the next line', () => {
+    expect(levelsOf(['cmd |', 'while read l', 'do', 'echo', 'done', 'after'])).toEqual([0, 1, 1, 2, 1, 0]);
+  });
+
+  it.each([
+    [['for w in a \\', 'b; do', 'echo', 'done', 'after'], [0, 1, 1, 0, 0]],
+    [['if a &&', 'b; then', 'echo', 'fi', 'after'], [0, 1, 1, 0, 0]],
+    [['a |', 'b | while read x; do', 'echo', 'done', 'after'], [0, 1, 1, 0, 0]],
+    [['a ||', 'b || {', 'echo', '}', 'after'], [0, 1, 1, 0, 0]],
+    [['cmd |', 'while read l; do echo; done', 'after'], [0, 1, 0]],
+    [['cmd \\', '"" || {', 'echo', '}', 'after'], [0, 1, 1, 0, 0]],
+    [['echo waiting \\', 'for server', 'echo next'], [0, 1, 0]],
+    [['echo waiting \\', 'if needed', 'echo next'], [0, 1, 0]],
+    [['echo \\', 'while true; do', 'x', 'done', 'after'], [0, 1, 1, 0, 0]],
+    [['f() \\', '{', 'x', '}', 'after'], [0, 1, 1, 0, 0]],
+  ])('keeps the previous behaviour for %j', (lines, levels) => {
+    const st = createInitialState();
+
+    expect(levelsOf(lines, st)).toEqual(levels);
+    expect(st.continuationBlocks ?? []).toEqual([]);
+  });
+
+  it.each(['| while read x; do', '|| if a; then', '&& for x in a; do', '|& until a; do', '| {'])('accepts an operator before the first word in "%s"', (line) => {
+    const st = createInitialState();
+
+    indentAfterLine('cmd \\', st);
+    indentAfterLine(line, st);
+    expect(st.indent).toBe(2);
+    expect(st.continuationBlocks).toEqual([1]);
+  });
+
+  it.each(['while-x; do', 'for=1; do', 'iffy; then', 'case-x in'])('does not read the word in "%s" as a keyword', (line) => {
+    const st = createInitialState();
+
+    indentAfterLine('cmd &&', st);
+    indentAfterLine(line, st);
+    expect(st.continuationBlocks ?? []).toEqual([]);
+  });
+
+  it('closes the block when a continuation is still pending inside its body', () => {
+    const st = createInitialState();
+
+    // Corpo no nível 2 com uma continuação pendente (ex.: `docker run \` seguido de uma linha só com string)
+    st.indent = 3;
+    st.continuation = true;
+    st.continuationBlocks = [1];
+
+    dedentBeforeLine('done', st);
+    expect(st.indent).toBe(1);
+    expect(st.continuation).toBe(true);
+    expect(st.continuationBlocks).toEqual([]);
+
+    indentAfterLine('done', st);
+    expect(st.indent).toBe(0);
+    expect(st.continuation).toBe(false);
+  });
+
+  it.each(['cmd |', 'cmd &&', 'cmd ||', 'cmd | \\', 'cmd && \\'])('reads the first word after "%s" as a command', (line) => {
+    const st = createInitialState();
+
+    indentAfterLine(line, st);
+    expect(st.continuationAfterOperator).toBe(true);
+    indentAfterLine('while read x; do', st);
+    expect(st.continuationBlocks).toEqual([1]);
+  });
+
+  it.each(['cmd \\', 'cmd --flag \\', 'cmd "a|b" \\'])('reads the first word after "%s" as an argument', (line) => {
+    const st = createInitialState();
+
+    indentAfterLine(getCodeForIndent(line).trim(), st);
+    expect(st.continuationAfterOperator).toBe(false);
+    indentAfterLine('for server', st);
+    expect(st.indent).toBe(0);
+    expect(st.continuation).toBe(false);
+  });
+
+  it('drops blocks deeper than the current level when the input is unbalanced', () => {
+    const st = createInitialState();
+
+    st.indent = 1;
+    st.continuationBlocks = [3];
+    dedentBeforeLine('done', st);
+    expect(st.indent).toBe(0);
+    expect(st.continuation).toBe(false);
+    expect(st.continuationBlocks).toEqual([]);
+  });
+});
+
+describe('getCodeForIndent', () => {
+  it.each([
+    ['echo "a" | b', 'echo  | b'],
+    ['  | while read x; do', '  | while read x; do'],
+    ['&& if a; then', '&& if a; then'],
+    ['"str"', ''],
+    ['x="a" # note', 'x= '],
+  ])('returns the code parts of "%s"', (line, expected) => {
+    expect(getCodeForIndent(line)).toBe(expected);
+  });
+
+  it.each([
+    ['"str" || {', '"" || {'],
+    ["  'a' | while read x; do", '"" | while read x; do'],
+    ['"$a" && if b; then', '"" && if b; then'],
+  ])('marks the string removed before the leading operator in "%s"', (line, expected) => {
+    expect(getCodeForIndent(line)).toBe(expected);
+  });
+
+  it('marks the end of a multi-line string followed by an operator', () => {
+    expect(getCodeForIndent('sort)" || {', 'dq>cs1')).toBe('"" || {');
+    expect(getCodeForIndent('end" | wc -l', 'dq')).toBe('"" | wc -l');
   });
 });
 

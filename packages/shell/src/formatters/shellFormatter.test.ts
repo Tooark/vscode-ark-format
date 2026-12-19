@@ -1231,6 +1231,411 @@ describe('ShellFormatter.formatText', () => {
   });
 });
 
+describe('ShellFormatter: block opened on a continuation line', () => {
+  // Cada caso é verificado como ponto fixo e reconstruído a partir da entrada sem indentação.
+  const expectRebuilt = (expected: string[]): void => {
+    const text = [...expected, ''].join('\n');
+    const flattened = [...expected.map((line) => line.trimStart()), ''].join('\n');
+
+    expect(format(text)).toBe(text);
+    expect(format(flattened)).toBe(text);
+  };
+
+  it('indents the body of a "while" that follows a pipe and aligns "done" with it', () => {
+    const input = [
+      '# Deepest first, so a renamed folder never hides what is inside it.',
+      'find "$DEST" -depth -name \'*Arkmodelo*\' -not -path \'*/.git/*\' -print0 |',
+      '  while IFS= read -r -d \'\' path; do',
+      '    base="$(basename "$path")"',
+      '    mv "$path" "$(dirname "$path")/${base//Arkmodelo/$NAME}"',
+      '  done',
+      '',
+    ].join('\n');
+
+    expect(format(input)).toBe(input);
+  });
+
+  it('returns to the base level after the block is closed', () => {
+    expectRebuilt([
+      'find . -print0 |',
+      '  while IFS= read -r -d \'\' path; do',
+      '    echo "$path"',
+      '  done',
+      'echo after',
+    ]);
+  });
+
+  it('keeps the levels inside a function and an "if"', () => {
+    expectRebuilt([
+      'f() {',
+      '  if [ -d "$1" ]; then',
+      '    find "$1" |',
+      '      while read -r p; do',
+      '        echo "$p"',
+      '      done',
+      '    echo in-if',
+      '  fi',
+      '  echo in-f',
+      '}',
+      'echo after',
+    ]);
+  });
+
+  it('resumes the continuation when the closing line continues the command', () => {
+    expectRebuilt([
+      'cmd |',
+      '  while read -r l; do',
+      '    echo "$l"',
+      '  done |',
+      '  sort',
+      'echo after',
+    ]);
+  });
+
+  it('keeps the redirection of the closing line', () => {
+    expectRebuilt([
+      'cmd &&',
+      '  while read -r l; do',
+      '    echo "$l"',
+      '  done < file',
+      'echo after',
+    ]);
+  });
+
+  it('handles if/elif/else after "&&"', () => {
+    expectRebuilt([
+      'cmd &&',
+      '  if [ -f a ]; then',
+      '    echo a',
+      '  elif [ -f b ]; then',
+      '    echo b',
+      '  else',
+      '    echo c',
+      '  fi',
+      'echo after',
+    ]);
+  });
+
+  it('handles an "if" closed by "fi" at the end of a line', () => {
+    expectRebuilt([
+      'cmd &&',
+      '  if a; then',
+      '    b; fi',
+      'echo after',
+    ]);
+  });
+
+  it('handles "case" after a pipe', () => {
+    expectRebuilt([
+      'cmd |',
+      '  case "$x" in',
+      '    a)',
+      '      echo a',
+      '    ;;',
+      '    b) echo b ;;',
+      '  esac',
+      'echo after',
+    ]);
+  });
+
+  it('handles a group that starts on the continuation line', () => {
+    expectRebuilt([
+      'cmd |',
+      '  {',
+      '    read -r x',
+      '    echo "$x"',
+      '  }',
+      'echo after',
+    ]);
+  });
+
+  it.each(['until', 'while'])('handles "%s" after "&&"', (keyword) => {
+    expectRebuilt([
+      'a &&',
+      `  ${keyword} b; do`,
+      '    c',
+      '  done',
+      'echo after',
+    ]);
+  });
+
+  it('handles a line that starts with the operator after a backslash', () => {
+    expectRebuilt([
+      'cmd \\',
+      '  | while read -r l; do',
+      '    echo "$l"',
+      '  done',
+      'echo after',
+    ]);
+  });
+
+  it('handles a loop inside a command substitution', () => {
+    expectRebuilt([
+      'x=$(a |',
+      '  while read -r l; do',
+      '    echo "$l"',
+      '  done)',
+      'echo after',
+    ]);
+  });
+
+  it('handles an operator followed by a backslash at the end of the line', () => {
+    expectRebuilt([
+      'git ls-remote "$remote" "$match*" | \\',
+      '  while read -r hash i; do',
+      '    echo "$i"',
+      '  done',
+      'printf \'%s\\n\' "$ids" && \\',
+      '  if [ "$sftp" ]; then',
+      '    echo sftp',
+      '  fi || exit 1',
+      'echo after',
+    ]);
+  });
+
+  it('handles nested blocks opened on continuation lines', () => {
+    expectRebuilt([
+      'a |',
+      '  while read -r x; do',
+      '    b |',
+      '      while read -r y; do',
+      '        echo "$x $y"',
+      '      done',
+      '    echo mid',
+      '  done',
+      'echo after',
+    ]);
+  });
+
+  it('keeps comments and blank lines at the level of the code around them', () => {
+    expectRebuilt([
+      'a |',
+      '  # reads each line',
+      '  while read -r x; do',
+      '',
+      '    # body',
+      '    echo "$x"',
+      '  done',
+      'echo after',
+    ]);
+  });
+
+  it('closes the block after a continued command that ends in a string or a comment', () => {
+    expectRebuilt([
+      'cmd |',
+      '  while read -r x; do',
+      '    docker run \\',
+      '      "$x"',
+      '  done',
+      'cmd |',
+      '  while read -r x; do',
+      '    docker run "$x" \\',
+      '      # no more arguments',
+      '  done',
+      'echo after',
+    ]);
+  });
+
+  it('uses the configured indentation unit', () => {
+    const input = ['cmd |', 'while read -r l; do', 'echo "$l"', 'done', 'echo after', ''].join('\n');
+    const expected = ['cmd |', '\twhile read -r l; do', '\t\techo "$l"', '\tdone', 'echo after', ''].join('\n');
+
+    expect(format(input, { indentStyle: 'tab' })).toBe(expected);
+  });
+
+  describe('"do" or "then" on the line after the header', () => {
+    it('handles "while" with "do" on the next line', () => {
+      expectRebuilt([
+        'cmd |',
+        '  while read -r l',
+        '  do',
+        '    echo "$l"',
+        '  done',
+        'echo after',
+      ]);
+    });
+
+    it('handles "for" with "do" on the next line', () => {
+      expectRebuilt([
+        'cmd &&',
+        '  for x in a b',
+        '  do',
+        '    echo "$x"',
+        '  done',
+        'echo after',
+      ]);
+    });
+
+    it('handles "if" with "then" on the next line', () => {
+      expectRebuilt([
+        'cmd ||',
+        '  if [ -f a ]',
+        '  then',
+        '    echo a',
+        '  else',
+        '    echo b',
+        '  fi',
+        'echo after',
+      ]);
+    });
+
+    it('handles a chain of "if" blocks joined by "&&"', () => {
+      expectRebuilt([
+        'first &&',
+        '',
+        '  if test -n "$a"',
+        '  then',
+        '    echo a',
+        '  fi &&',
+        '',
+        '  if test -n "$b"',
+        '  then',
+        '    echo b',
+        '  fi &&',
+        '',
+        '  last',
+        'echo after',
+      ]);
+    });
+  });
+
+  describe('commands that do not start on the continuation line stay as they were', () => {
+    it('keeps "do" of a "for" whose list is continued', () => {
+      expectRebuilt([
+        'for w in a \\',
+        '  b \\',
+        '  c; do',
+        '  echo "$w"',
+        'done',
+        'echo after',
+      ]);
+    });
+
+    it('keeps "then" of an "if" whose condition is continued', () => {
+      expectRebuilt([
+        'if [ -f a ] &&',
+        '  [ -f b ]; then',
+        '  echo x',
+        'elif [ -f c ] ||',
+        '  [ -f d ]; then',
+        '  echo y',
+        'fi',
+        'echo after',
+      ]);
+    });
+
+    it('keeps "do" of a "while" whose condition is continued', () => {
+      expectRebuilt([
+        'while read -r line ||',
+        '  [ -n "$line" ]; do',
+        '  echo "$line"',
+        'done',
+        'echo after',
+      ]);
+    });
+
+    it('does not open a block for a loop closed on its own line', () => {
+      expectRebuilt([
+        'cmd |',
+        '  while read -r l; do echo "$l"; done',
+        'echo after',
+      ]);
+    });
+
+    it('does not open a block for an "if" closed on its own line', () => {
+      expectRebuilt([
+        'cmd &&',
+        '  if a; then b; fi',
+        'echo after',
+      ]);
+    });
+
+    it('keeps a block that follows another command on the continuation line', () => {
+      expectRebuilt([
+        'a |',
+        '  b | while read -r x; do',
+        '  echo "$x"',
+        'done',
+        'echo after',
+      ]);
+    });
+
+    it('keeps a group at the end of a continued command', () => {
+      expectRebuilt([
+        'test -d "$d" ||',
+        '  mkdir "$d" || {',
+        '  echo fail',
+        '  exit 1',
+        '}',
+        'echo after',
+      ]);
+    });
+
+    it('does not read a string followed by an operator as a line that starts with the operator', () => {
+      expectRebuilt([
+        'git askyesno \\',
+        '  --title "Git Update Available" \\',
+        '  "Download and install $name?" || {',
+        '  echo no',
+        '  return 1',
+        '}',
+        'printf \'%s\\n\' \\',
+        '  "$a" | while read -r x; do',
+        '  echo "$x"',
+        'done',
+        'echo after',
+      ]);
+    });
+
+    it('does not read the end of a multi-line string followed by an operator as the start of the line', () => {
+      const input = [
+        'test "" = "$(grep x "$1" |',
+        '  sort)" || {',
+        '  echo dup',
+        '  ret=1',
+        '}',
+        'echo after',
+        '',
+      ].join('\n');
+
+      expect(format(input)).toBe(input);
+    });
+
+    it('reads a keyword after a backslash as an argument of the command', () => {
+      expectRebuilt([
+        'echo waiting \\',
+        '  for server',
+        'echo next',
+        'echo ready \\',
+        '  if needed',
+        'echo after',
+      ]);
+    });
+
+    it('keeps a header that is itself continued on the continuation line', () => {
+      expectRebuilt([
+        'cmd |',
+        '  for w in a \\',
+        '  b; do',
+        '  echo "$w"',
+        'done',
+        'echo after',
+      ]);
+    });
+
+    it('keeps a function defined after a continued command', () => {
+      expectRebuilt([
+        'a &&',
+        '  b',
+        'g() {',
+        '  echo g',
+        '}',
+        'echo after',
+      ]);
+    });
+  });
+});
+
 describe('ShellFormatter.formatDocument', () => {
   it('returns edits when formatting changes the document', () => {
     const formatter = new ShellFormatter(defaultOpts);

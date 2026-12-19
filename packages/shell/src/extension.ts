@@ -1,12 +1,12 @@
 import * as vscode from 'vscode';
 import { applyEditorConfigOverrides, formatterConfigKeys, getConfig, parseEditorConfig, shellConfigKeys } from './formatters/editorConfigReader';
 import { ShellFormatter } from './formatters/shellFormatter';
-import { createInitialState, dedentBeforeLine, indentAfterLine } from './formatters/shellIndent';
-import { detectHeredocInCode, getCodePartsOnly, getQuoteModeAfterLine, isShebang, isFullLineComment } from './formatters/shellLex';
+import { createInitialState, dedentBeforeLine, getCodeForIndent, indentAfterLine } from './formatters/shellIndent';
+import { detectHeredocInCode, getQuoteModeAfterLine, isShebang, isFullLineComment } from './formatters/shellLex';
 import { ShellRangeFormatter } from './formatters/shellRangeFormatter';
 import { runShfmt } from './formatters/shfmtRunner';
 import { SHELL_LANGUAGE_IDS, SUPPORTED_DOCUMENT_SCHEMES } from './formatters/types';
-import type { FormatterEngine, IndentStyle, LineEnding, QuoteState, ShellFormatterOptions, ShellLanguageId } from './formatters/types';
+import type { FormatterEngine, IndentStyle, LineEnding, QuoteState, ShellFormatterOptions, ShellLanguageId, ShellRangeFormatterOptions } from './formatters/types';
 
 /** DiagnosticCollection compartilhada para erros de formatação */
 let diagnosticCollection: vscode.DiagnosticCollection;
@@ -113,17 +113,19 @@ export function activate (context: vscode.ExtensionContext) {
         formatterOptions = applyEditorConfigOverrides(formatterOptions, ecProps);
       }
 
-      // Calcula baseIndent (profundidade de condicionais) a partir das linhas anteriores à seleção
-      const baseIndent = reindent && useDocumentContext ? computeBaseIndent(document, range.start.line) : 0;
+      // Calcula o contexto de indentação (profundidade de blocos) a partir das linhas anteriores à seleção
+      const indentContext = reindent && useDocumentContext
+        ? computeIndentContext(document, range.start.line)
+        : { baseIndent: 0, continuationBlocks: [] };
 
-      // Cria o formatador de intervalo com as opções construídas, incluindo baseIndent
+      // Cria o formatador de intervalo com as opções construídas, incluindo o contexto de indentação
       const formatter = new ShellRangeFormatter({
         ...formatterOptions,
         removeLeadingBlankLines: false,
         insertFinalNewline: false,
         lineEnding: 'Auto' as LineEnding,
         reindent,
-        baseIndent
+        ...indentContext
       });
 
       return formatter.formatRange(document, range);
@@ -271,13 +273,16 @@ function getUserLevelConfigValue<T> (cfg: vscode.WorkspaceConfiguration, key: st
 }
 
 /**
- * Função para calcular o nível de indentação base a partir do contexto do documento,
- * analisando as linhas anteriores à seleção.
+ * Função para calcular o contexto de indentação a partir do documento, analisando as linhas
+ * anteriores à seleção.
  * @param document O documento a ser analisado.
  * @param startLine A linha inicial da seleção.
- * @returns O nível de indentação base.
+ * @returns O nível de indentação base e os blocos abertos em linha de continuação ainda não fechados.
  */
-function computeBaseIndent (document: vscode.TextDocument, startLine: number): number {
+function computeIndentContext (
+  document: vscode.TextDocument,
+  startLine: number
+): Pick<ShellRangeFormatterOptions, 'baseIndent' | 'continuationBlocks'> {
   const st = createInitialState();
   let quoteMode: QuoteState = 'code';
 
@@ -309,7 +314,7 @@ function computeBaseIndent (document: vscode.TextDocument, startLine: number): n
 
     // Texto de controle da linha: apenas as partes de código (fora de aspas), para que
     // caracteres literais em strings não abram/fechem blocos no cálculo de contexto
-    const controlText = getCodePartsOnly(raw, quoteMode).trim();
+    const controlText = getCodeForIndent(raw, quoteMode).trim();
     const heredocEnd = detectHeredocInCode(trimmed);
 
     // Verifica se a linha é vazia, um shebang ou um comentário de linha inteira
@@ -339,7 +344,10 @@ function computeBaseIndent (document: vscode.TextDocument, startLine: number): n
   }
 
   // O nível de indentação base é o nível atual após processar as linhas anteriores
-  return Math.max(0, st.indent);
+  return {
+    baseIndent: Math.max(0, st.indent),
+    continuationBlocks: [...(st.continuationBlocks ?? [])]
+  };
 }
 
 /**

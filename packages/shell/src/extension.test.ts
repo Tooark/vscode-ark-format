@@ -202,7 +202,7 @@ describe('provider de intervalo', () => {
     expect(range.provideDocumentRangeFormattingEdits(document, selection, editorOptions, token)).toEqual([]);
   });
 
-  it('reindenta a seleção usando o contexto das linhas anteriores (computeBaseIndent)', () => {
+  it('reindenta a seleção usando o contexto das linhas anteriores (computeIndentContext)', () => {
     const { range } = activateWith({ 'rangeFormatting.reindent': true });
     const document = makeDocument('if [ true ]; then\necho one\nfi', 'echo one');
     const selection = { start: { line: 1, character: 0 }, end: { line: 1, character: 8 } };
@@ -248,6 +248,45 @@ describe('provider de intervalo', () => {
     // f() { +1, `do` após o `while` +1: a seleção fica no nível 2
     expect(edits.length).toBe(1);
     expect(edits[0].newText).toBe('    echo next');
+  });
+
+  it('leva para a seleção o bloco aberto em linha de continuação antes dela', () => {
+    const { range } = activateWith({ 'rangeFormatting.reindent': true });
+    const selected = 'echo "$p"\ndone\necho after';
+    const document = makeDocument(`find . |\n  while read -r p; do\n${selected}`, selected);
+    const selection = { start: { line: 2, character: 0 }, end: { line: 4, character: 10 } };
+
+    const edits = range.provideDocumentRangeFormattingEdits(document, selection, editorOptions, token);
+
+    // Corpo no nível 2, `done` alinhado ao `while` (nível 1) e a linha seguinte de volta ao nível 0
+    expect(edits.length).toBe(1);
+    expect(edits[0].newText).toBe('    echo "$p"\n  done\necho after');
+  });
+
+  it('fecha o bloco aberto em linha de continuação quando o corpo termina em um comando continuado', () => {
+    const { range } = activateWith({ 'rangeFormatting.reindent': true });
+    const document = makeDocument(
+      'find . |\n  while read -r p; do\n    docker run \\\n      "$p"\n  done\necho after',
+      'echo after'
+    );
+    const selection = { start: { line: 5, character: 0 }, end: { line: 5, character: 10 } };
+
+    const edits = range.provideDocumentRangeFormattingEdits(document, selection, editorOptions, token);
+
+    // Sem edições: o `done` fecha o bloco e a continuação, e a seleção fica no nível 0
+    expect(edits).toEqual([]);
+  });
+
+  it('não lê uma string seguida de operador como início de linha no cálculo do contexto', () => {
+    const { range } = activateWith({ 'rangeFormatting.reindent': true });
+    const document = makeDocument('cmd \\\n  "arg" || {\necho no\n}', 'echo no');
+    const selection = { start: { line: 2, character: 0 }, end: { line: 2, character: 7 } };
+
+    const edits = range.provideDocumentRangeFormattingEdits(document, selection, editorOptions, token);
+
+    // O grupo no fim de um comando continuado fica no nível do início do comando: corpo no nível 1
+    expect(edits.length).toBe(1);
+    expect(edits[0].newText).toBe('  echo no');
   });
 
   it('fecha o bloco após um comando continuado cuja última linha é só uma string', () => {

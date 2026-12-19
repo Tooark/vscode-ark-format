@@ -52,6 +52,13 @@ export type QuoteState = QuoteKind | `${Exclude<QuoteKind, 'code'>}>${string}`;
  * - `inCasePatternBody`: Se o processador está dentro do corpo de um padrão em um bloco `case`.
  * - `continuation`: Se a linha anterior terminou com uma continuação (`\`).
  * - `whileAwaitingDo`: Se a última linha de código foi um `while` sem `do`; o `do` pode vir na linha seguinte.
+ * - `continuationBlocks`: Pilha com um item por bloco aberto na última linha de um comando continuado
+ *   (`cmd |` seguido de `while ...; do`). Cada item é o nível da linha que abriu o bloco, que é também
+ *   o nível do fechamento (`done`, `fi`, `esac`, `}`); o nível da continuação vale até esse fechamento.
+ * - `compoundAwaitingOpener`: Se a última linha de um comando continuado iniciou um `for`, `until`,
+ *   `select` ou `if` sem o `do`/`then`, que pode vir na linha seguinte.
+ * - `continuationAfterOperator`: Se a última linha de continuação terminou em um operador (`|`, `&&`,
+ *   `||`), e não só em `\`. Depois de um operador, a primeira palavra da linha seguinte inicia um comando.
  */
 export interface IndentState {
   indent: number;
@@ -61,6 +68,9 @@ export interface IndentState {
   inCasePatternBody: boolean;
   continuation: boolean;
   whileAwaitingDo?: boolean;
+  continuationBlocks?: number[];
+  compoundAwaitingOpener?: boolean;
+  continuationAfterOperator?: boolean;
 }
 
 /**
@@ -76,10 +86,13 @@ export interface ShellFormatterOptions extends FormatterOptions {
  * Estende as opções gerais de formatação de shell (`ShellFormatterOptions`) e adiciona:
  * - `reindent`: Se deve reindentar o intervalo selecionado.
  * - `baseIndent`: Nível de indentação base calculado a partir do contexto do documento (linhas anteriores à seleção).
+ * - `continuationBlocks`: Blocos abertos em linha de continuação antes da seleção e ainda não fechados
+ *   (ver `IndentState.continuationBlocks`), para o fechamento deles dentro da seleção encerrar a continuação.
  */
 export interface ShellRangeFormatterOptions extends ShellFormatterOptions {
   reindent: boolean;
   baseIndent: number;
+  continuationBlocks?: number[];
 }
 
 /**
