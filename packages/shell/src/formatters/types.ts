@@ -39,6 +39,7 @@ export type QuoteKind =
  *   pilha de contextos é serializada de fora para dentro, separada por `>`. Exemplos: `dq>cs1`
  *   (dentro de `"$(`) e `dq>cs1>sq` (dentro de `'...'` em `"$( ...`), onde `csN` é uma
  *   substituição de comando com N parênteses abertos.
+ * - Com um `case` aberto na substituição, a quantidade em cada parêntese vem em seguida: `dq>cs2:1.0`.
  * - Dentro de crases, uma string ainda aberta é indicada por `bt:sq` ou `bt:dq`.
  * O contexto mais externo é sempre uma string; o formatador só distingue `code` dos demais estados.
  */

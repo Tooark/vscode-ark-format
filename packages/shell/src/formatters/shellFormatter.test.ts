@@ -1775,6 +1775,17 @@ describe('ShellFormatter: block opened by "(" at the end of the line', () => {
     ]);
   });
 
+  it('does not read the parentheses of a parameter expansion as code', () => {
+    expectIndented(['(', '  a=${v%)}', '  b=${v//(/x}', '  c=${v:-$(date)} d=${v%%[()]*}', '  echo ok', ')', 'echo end']);
+  });
+
+  it('finds the end of the block after a case with "in" on the next line', () => {
+    const lines = format(['x=$(', '  case $1', '  in', '  a) echo 1 ;;', '  esac', ')', 'echo end', ''].join('\n')).split('\n');
+
+    expect(lines.slice(1, 4)).toEqual(['  case $1', '  in', '  a) echo 1 ;;']);
+    expect(lines.slice(5)).toEqual([')', 'echo end', '']);
+  });
+
   it('does not read the ")" of the block as a case pattern', () => {
     expectIndented([
       'case $x in',
@@ -1895,6 +1906,16 @@ describe('ShellFormatter: text of multi-line strings and heredocs', () => {
 
     expect(format(input)).toBe(expected);
     expect(format(expected)).toBe(expected);
+  });
+
+  it.each([
+    ['case pattern', ['case $1 in', '"a" | b) echo 1 ;;', 'c) echo $(d) ;;', 'esac']],
+    ['parameter expansion', ['echo ${v%)} ${v%)}']],
+  ])('keeps the strings after a "%s" inside "$(...)"', (_name, lines) => {
+    const input = ['x="$(', ...lines, "echo 'a   b  ", "      done )'", ')"', 'if a;then', 'b', 'fi', ''].join('\n');
+    const expected = ['x="$(', ...lines, "echo 'a   b  ", "      done )'", ')"', 'if a; then', '  b', 'fi', ''].join('\n');
+
+    expect(format(input)).toBe(expected);
   });
 
   it('still indents the code inside backticks and keeps the strings in it', () => {

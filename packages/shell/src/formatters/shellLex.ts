@@ -7,9 +7,10 @@ export { isShebang, isFullLineComment } from '@tooark/ark-format-shared/lex';
  * - `bt`: crases. O conteúdo é código, então guarda também a string aberta dentro delas (`quote`). A
  *   próxima crase encerra o contexto mesmo com essa string aberta, como no Bash.
  * - `cs`: substituição de comando `$(...)` aberta dentro de aspas duplas. Dentro dela as aspas
- *   formam um novo contexto, como no código normal. Guarda a quantidade de parênteses ainda
- *   abertos (`depth`), se é uma expansão aritmética `$((...))` (`arith`) e os delimitadores dos
- *   heredocs declarados na linha atual (`heredocs`), cujo corpo começa na linha seguinte.
+ *   formam um novo contexto, como no código normal. Guarda um item por parêntese ainda aberto, com
+ *   a quantidade de `case` abertos nele (`openCases`), se é uma expansão aritmética `$((...))`
+ *   (`arith`) e os delimitadores dos heredocs declarados na linha atual (`heredocs`), cujo corpo
+ *   começa na linha seguinte.
  * - `hd`: corpo de heredoc declarado dentro de uma substituição de comando; as linhas são
  *   literais até a linha que contém apenas o delimitador.
  * A pilha vazia representa o código normal, fora de qualquer string.
@@ -17,8 +18,45 @@ export { isShebang, isFullLineComment } from '@tooark/ark-format-shared/lex';
 type LexFrame =
   { kind: Exclude<QuoteKind, 'code' | 'bt'> }
   | { kind: 'bt'; quote?: 'sq' | 'dq' }
-  | { kind: 'cs'; depth: number; arith: boolean; heredocs: string[] }
+  | { kind: 'cs'; openCases: number[]; arith: boolean; heredocs: string[] }
   | { kind: 'hd'; delimiter: string };
+
+// `case` e `esac` como palavras inteiras. O `case` precisa ter o `in` na mesma linha ou ser só o
+// cabeçalho, com o `in` na linha seguinte.
+const CASE_WORD_RE = /(?<![^\s;&|()<>])case(?=\s.*\sin(?![^\s;&|()<>])|(?:\s+\S*[^\s:])?\s*$)/y;
+const ESAC_WORD_RE = /(?<![^\s;&|()<>])esac(?![^\s;&|()<>])/y;
+// Texto depois do qual a próxima palavra inicia um comando.
+const COMMAND_POSITION_RE = /(?:^|[;&|(){]|(?:^|[\s;&|()])(?:then|do|else|elif|if|while|until|!))\s*$/;
+// Expansão de parâmetro sem outra expansão nem aspas dentro. Os parênteses dela são texto: `${v%)}`.
+const PARAMETER_EXPANSION_RE = /\$\{[^\s'"`{}$]*\}/y;
+
+/**
+ * Função para verificar se há, na posição informada, a palavra `case` ou `esac` iniciando um comando.
+ * Entre as duas, um `)` sem par é o fim de um padrão (`a)`), e não o fechamento de um parêntese.
+ * @param text - A linha em análise.
+ * @param i - A posição a verificar.
+ * @returns 1 para `case`, -1 para `esac` ou 0 para nenhuma delas.
+ */
+export function caseWordAt (text: string, i: number): -1 | 0 | 1 {
+  CASE_WORD_RE.lastIndex = i;
+  ESAC_WORD_RE.lastIndex = i;
+
+  const word = CASE_WORD_RE.test(text) ? 1 : ESAC_WORD_RE.test(text) ? -1 : 0;
+
+  return word !== 0 && COMMAND_POSITION_RE.test(text.slice(0, i)) ? word : 0;
+}
+
+/**
+ * Função para medir a expansão de parâmetro (`${v%)}`) que começa na posição informada.
+ * @param text - A linha em análise.
+ * @param i - A posição a verificar.
+ * @returns O tamanho da expansão, ou 0 se não houver uma expansão simples na posição.
+ */
+export function parameterExpansionLength (text: string, i: number): number {
+  PARAMETER_EXPANSION_RE.lastIndex = i;
+
+  return PARAMETER_EXPANSION_RE.exec(text)?.[0].length ?? 0;
+}
 
 /**
  * Função para ler o delimitador de um heredoc a partir da posição logo após o operador `<<`.
@@ -99,10 +137,13 @@ function parseQuoteState (state: QuoteState): LexFrame[] {
       return { kind: 'hd', delimiter: decodeURIComponent(token.slice(3)) };
     }
 
-    // Substituição de comando (`csN`) ou expansão aritmética (`arN`), com N parênteses abertos
-    const subst = /^(cs|ar)(\d+)$/.exec(token);
+    // Substituição de comando (`csN`) ou expansão aritmética (`arN`), com N parênteses abertos e,
+    // se houver algum `case` aberto, a quantidade em cada um deles (`cs2:1.0`)
+    const subst = /^(cs|ar)(\d+)(?::([\d.]+))?$/.exec(token);
     if (subst) {
-      return { kind: 'cs', depth: Math.max(1, Number(subst[2])), arith: subst[1] === 'ar', heredocs: [] };
+      const openCases = subst[3]?.split('.').map(Number) ?? new Array<number>(Math.max(1, Number(subst[2]))).fill(0);
+
+      return { kind: 'cs', openCases, arith: subst[1] === 'ar', heredocs: [] };
     }
 
     // Crases, com a string aberta dentro delas (`bt:sq` ou `bt:dq`)
@@ -129,8 +170,11 @@ function serializeQuoteState (stack: LexFrame[]): QuoteState {
 
   return stack.map((frame) => {
     switch (frame.kind) {
-      case 'cs':
-        return `${frame.arith ? 'ar' : 'cs'}${frame.depth}`;
+      case 'cs': {
+        const cases = frame.openCases.some((count) => count > 0) ? `:${frame.openCases.join('.')}` : '';
+
+        return `${frame.arith ? 'ar' : 'cs'}${frame.openCases.length}${cases}`;
+      }
       case 'hd':
         return `hd:${encodeURIComponent(frame.delimiter)}`;
       case 'bt':
@@ -208,7 +252,8 @@ function openPendingHeredocs (stack: LexFrame[]): void {
  * - `dq`, `ansi`, `bt`: `\x` é um escape; o delimitador correspondente fecha o contexto.
  *   Em `dq`, `$(` abre uma substituição de comando (`cs`) e `$((`, uma expansão aritmética.
  * - `cs`: como o código normal, mas parênteses fora de aspas são contados e o `)` que zera a
- *   contagem fecha a substituição; `$((` aninhado abre uma expansão aritmética própria. Fora de
+ *   contagem fecha a substituição. Não são contados o `)` de um padrão de `case` nem os parênteses
+ *   de `${v%)}`; `$((` aninhado abre uma expansão aritmética própria. Fora de
  *   expansão aritmética, `#` no início de uma palavra é comentário até o fim da linha, `<<DELIM`
  *   declara um heredoc e `<<<` (here-string) é consumido inteiro.
  * - `hd`: linhas de heredoc são consumidas inteiras por `consumeHeredocLine`.
@@ -253,11 +298,22 @@ function lexStep (input: string, i: number, stack: LexFrame[]): number {
           return heredoc.end - i;
         }
       }
+
+      // Parênteses de uma expansão de parâmetro são texto
+      const expansion = parameterExpansionLength(input, i);
+
+      if (expansion > 0) {
+        return expansion;
+      }
+
+      const last = top.openCases.length - 1;
+
+      top.openCases[last] = Math.max(0, top.openCases[last] + caseWordAt(input, i));
     }
 
     // Expansão aritmética aninhada em uma substituição: `<<` é deslocamento, não heredoc
     if (top !== undefined && ch === '$' && next === '(' && input[i + 2] === '(') {
-      stack.push({ kind: 'cs', depth: 1, arith: true, heredocs: [] });
+      stack.push({ kind: 'cs', openCases: [0], arith: true, heredocs: [] });
 
       return 2;
     }
@@ -288,12 +344,12 @@ function lexStep (input: string, i: number, stack: LexFrame[]): number {
     // Contagem de parênteses da substituição de comando
     if (top !== undefined) {
       if (ch === '(') {
-        top.depth++;
-      } else if (ch === ')') {
-        top.depth--;
+        top.openCases.push(0);
+      } else if (ch === ')' && top.openCases[top.openCases.length - 1] === 0) {
+        top.openCases.pop();
 
         // O parêntese que zera a contagem fecha a substituição
-        if (top.depth === 0) {
+        if (top.openCases.length === 0) {
           stack.pop();
         }
       }
@@ -330,7 +386,7 @@ function lexStep (input: string, i: number, stack: LexFrame[]): number {
     }
 
     if (ch === '$' && next === '(') {
-      stack.push({ kind: 'cs', depth: 1, arith: input[i + 2] === '(', heredocs: [] });
+      stack.push({ kind: 'cs', openCases: [0], arith: input[i + 2] === '(', heredocs: [] });
 
       return 2;
     }

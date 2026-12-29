@@ -1,5 +1,13 @@
 import { hasContinuationLine } from '@tooark/ark-format-shared/indent';
-import { findCommentStartInLine, getCodePartsOnly, getQuoteModeAfterLine, isFullLineComment, isShebang } from './shellLex';
+import {
+  caseWordAt,
+  findCommentStartInLine,
+  getCodePartsOnly,
+  getQuoteModeAfterLine,
+  isFullLineComment,
+  isShebang,
+  parameterExpansionLength
+} from './shellLex';
 import { IndentState, ParenBlock, QuoteState } from './types';
 import { updateIndentAfterLineWithContinuation } from './utils';
 
@@ -58,14 +66,10 @@ const TRAILING_OPERATOR_RE = /(?:\||&&)(?:\s*\\)*\s*$/;
 const LEADING_OPERATOR_RE = /^\s*[|&)]/;
 // Marcador que ocupa o lugar de uma string removida do início ou do fim da linha (ver getCodeForIndent).
 const STRING_MARK = '""';
-// Blocos abertos por `(`: atribuição de array (`itens=(`, `itens+=(`, `[a]=(`), `{` antes do `(` e
-// `case ... in`/`esac` em posição de comando, dentro de um texto analisado caractere a caractere.
+// Blocos abertos por `(`: atribuição de array (`itens=(`, `itens+=(`, `[a]=(`) e `{` antes do `(`.
 const ARRAY_OPEN_RE = /[\w\]+]=\($/;
 const BRACE_BEFORE_PAREN_RE = /(?:^|\s)\{\s*\($/;
 const THEN_START_RE = new RegExp(`^then${WORD_END}`);
-const CASE_WORD_RE = new RegExp(`${WORD_START}case(?=\\s.*${WORD_START}in${WORD_END})`, 'y');
-const ESAC_WORD_RE = new RegExp(`${WORD_START}esac${WORD_END}`, 'y');
-const COMMAND_POSITION_RE = /(?:^|[;&|(){]|(?:^|[\s;&|()])(?:then|do|else|elif|if|while|until|!))\s*$/;
 const CLOSING_BRACE_WORD_RE = new RegExp(`${WORD_START}\\}${WORD_END}`);
 const CASE_STACK_BY_STATE = new WeakMap<IndentState, boolean[]>();
 
@@ -348,6 +352,14 @@ function scanParens (text: string, start: number, st: IndentState): { bodyIndent
       continue;
     }
 
+    // Os parênteses de uma expansão de parâmetro (`${v%)}`) são texto
+    const expansion = parameterExpansionLength(text, i);
+
+    if (expansion > 0) {
+      i += expansion - 1;
+      continue;
+    }
+
     if (ch === ')') {
       bodyIndent = closeParen(st) ?? bodyIndent;
       continue;
@@ -388,14 +400,7 @@ function trackParenOrCase (text: string, i: number, block: ParenBlock): void {
     return;
   }
 
-  CASE_WORD_RE.lastIndex = i;
-  ESAC_WORD_RE.lastIndex = i;
-
-  if (CASE_WORD_RE.test(text) && COMMAND_POSITION_RE.test(text.slice(0, i))) {
-    openCases[last]++;
-  } else if (openCases[last] > 0 && ESAC_WORD_RE.test(text) && COMMAND_POSITION_RE.test(text.slice(0, i))) {
-    openCases[last]--;
-  }
+  openCases[last] = Math.max(0, openCases[last] + caseWordAt(text, i));
 }
 
 /**

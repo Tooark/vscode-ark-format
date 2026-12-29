@@ -425,6 +425,17 @@ describe('quotes nested in command substitution inside double quotes', () => {
     expect(isLiteralQuoteState(state)).toBe(false);
   });
 
+  it('does not read a case pattern as the end of the substitution', () => {
+    expect(getQuoteModeAfterLine('x="$(case $1 in')).toBe('dq>cs1:1');
+    expect(getQuoteModeAfterLine('a) (b', 'dq>cs1:1')).toBe('dq>cs2:1.0');
+    expect(getQuoteModeAfterLine('c) ;; (d) ;;', 'dq>cs2:1.0')).toBe('dq>cs1:1');
+    expect(getQuoteModeAfterLine("'e' | f) ;; esac", 'dq>cs1:1')).toBe('dq>cs1');
+    expect(getQuoteModeAfterLine('case "$1"', 'dq>cs1')).toBe('dq>cs1:1');
+    expect(getQuoteModeAfterLine('x="$(case $1 in a) echo "1" ;; esac)"')).toBe('code');
+    expect(getQuoteModeAfterLine('echo case in; esac', 'dq>cs1')).toBe('dq>cs1');
+    expect(getQuoteModeAfterLine('echo ${v%)} ${v//(/x}', 'dq>cs1')).toBe('dq>cs1');
+  });
+
   it('tracks the string opened inside backticks', () => {
     expect(getQuoteModeAfterLine("x=`echo 'a")).toBe('bt:sq');
     expect(getQuoteModeAfterLine('b" c', 'bt:sq')).toBe('bt:sq');
