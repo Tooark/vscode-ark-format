@@ -4,6 +4,21 @@ Todas as mudanças relevantes do pacote `ark-format-shell` estão documentadas a
 
 🌍 **Idiomas:** [![USA Flag](https://flagcdn.com/w20/us.png) English](https://github.com/Tooark/vscode-ark-format/blob/main/packages/shell/CHANGELOG.md) · ![Brazil Flag](https://flagcdn.com/w20/br.png) **Português (este arquivo)**
 
+## 1.0.18 - 2026-12-29
+
+- Versão do pacote atualizada de `1.0.17` para `1.0.18`.
+- Correção: um `(` no fim da linha não abria nível, e o conteúdo de arrays (`itens=(`), subshells (`(`), substituições de comando (`x=$(`) e de processo (`done < <(`) ficava no nível da linha que os abriu. O corpo passa a ficar um nível à direita, e o `)` alinhado a essa linha.
+- Correção: o texto de uma string multilinha era reindentado, o que alterava o dado: um código Python em `python -c '...'` podia falhar com `IndentationError`, um YAML perdia o aninhamento e um texto com linhas na coluna 0 ganhava espaços. O texto dentro de `'...'`, `"..."` e `$'...'` passa a ser mantido como foi escrito.
+- Correção: os espaços no fim das linhas e as linhas em branco repetidas passam a ser mantidos no texto de strings multilinha e de heredocs, na formatação de documento e de seleção.
+- Correção: dentro de `"$(...)"`, o `)` de um padrão de `case` (`a)`) ou de uma expansão como `${v%)}` era lido como o fim da substituição, e as strings depois dele podiam ser formatadas como código.
+- Programas `jq` e `awk` de várias linhas entre aspas simples, em que o recuo não tem significado, continuam acompanhando o bloco em que estão. Um programa que começa na linha seguinte à da aspa fica um nível à direita do comando.
+- O código dentro de `"$(...)"` multilinha ou de crases continua sendo reindentado.
+- A formatação de seleção leva em conta um `(` aberto antes da seleção e o código depois do fim de uma string multilinha.
+- Nada muda quando o `(` é seguido de conteúdo na mesma linha (`itens=(a`).
+- Exemplo `samples/example.bash` com um array, um subshell, uma substituição de processo, um texto de várias linhas e um programa `awk`.
+- Novos testes de regressão nos formatadores de documento e de seleção, no lexer, no estado de indentação e no contexto calculado para uma seleção.
+- Detalhes: [notes/shell1.0.18.md](https://raw.githubusercontent.com/Tooark/vscode-ark-format/main/notes/shell1.0.18.md)
+
 ## 1.0.17 - 2026-12-19
 
 - Versão do pacote atualizada de `1.0.16` para `1.0.17`.

@@ -164,3 +164,42 @@ echo "word: $word"
 done
 }
 list_widgets "Ark" "Format"
+
+# A "(" at the end of a line: the content goes one level deeper, and the ")" is aligned
+# with the line that opened it. Words such as "done" in an array are plain items.
+# The text of a multi-line string is kept as written, and an awk program follows the command.
+summarize_widgets(){
+local widget
+local -a widgets=(
+forward-word # comment
+done
+"end of line"
+)
+
+(
+cd / || exit 1
+if [ "$#" -gt 0 ];then
+echo "args: $#"
+fi
+) | sort
+
+while IFS= read -r widget;do
+echo "widget: $widget"
+done < <(
+for widget in "${widgets[@]}";do
+echo "$widget"
+done | sort -u
+)
+
+echo "Usage: summarize [options]
+    -h  help
+  -v  version"
+
+printf '%s\n' "${widgets[@]}" | awk '
+/-/ { dashed++ }
+END {
+  print "dashed:", dashed
+}
+'
+}
+summarize_widgets "Ark" "Format"
