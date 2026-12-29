@@ -3,7 +3,9 @@ export { isShebang, isFullLineComment } from '@tooark/ark-format-shared/lex';
 
 /**
  * Tipagem para um contexto da pilha do lexer Shell:
- * - `sq`, `dq`, `ansi`, `bt`: strings e crases, com as mesmas regras de `QuoteKind`.
+ * - `sq`, `dq`, `ansi`: strings, com as mesmas regras de `QuoteKind`.
+ * - `bt`: crases. O conteúdo é código, então guarda também a string aberta dentro delas (`quote`). A
+ *   próxima crase encerra o contexto mesmo com essa string aberta, como no Bash.
  * - `cs`: substituição de comando `$(...)` aberta dentro de aspas duplas. Dentro dela as aspas
  *   formam um novo contexto, como no código normal. Guarda a quantidade de parênteses ainda
  *   abertos (`depth`), se é uma expansão aritmética `$((...))` (`arith`) e os delimitadores dos
@@ -13,7 +15,8 @@ export { isShebang, isFullLineComment } from '@tooark/ark-format-shared/lex';
  * A pilha vazia representa o código normal, fora de qualquer string.
  */
 type LexFrame =
-  { kind: Exclude<QuoteKind, 'code'> }
+  { kind: Exclude<QuoteKind, 'code' | 'bt'> }
+  | { kind: 'bt'; quote?: 'sq' | 'dq' }
   | { kind: 'cs'; depth: number; arith: boolean; heredocs: string[] }
   | { kind: 'hd'; delimiter: string };
 
@@ -81,7 +84,7 @@ function readHeredocDelimiter (line: string, start: number): { delimiter: string
 
 /**
  * Função para converter o estado de aspas recebido da linha anterior em uma pilha de contextos.
- * @param state - O estado serializado (`code`, `dq`, `dq>cs1>sq`, `dq>cs1>hd:EOF`, ...).
+ * @param state - O estado serializado (`code`, `dq`, `bt:sq`, `dq>cs1>sq`, `dq>cs1>hd:EOF`, ...).
  * @returns A pilha de contextos, do mais externo para o mais interno.
  */
 function parseQuoteState (state: QuoteState): LexFrame[] {
@@ -102,7 +105,13 @@ function parseQuoteState (state: QuoteState): LexFrame[] {
       return { kind: 'cs', depth: Math.max(1, Number(subst[2])), arith: subst[1] === 'ar', heredocs: [] };
     }
 
-    return { kind: token as Exclude<QuoteKind, 'code'> };
+    // Crases, com a string aberta dentro delas (`bt:sq` ou `bt:dq`)
+    const backtick = /^bt(?::(sq|dq))?$/.exec(token);
+    if (backtick) {
+      return { kind: 'bt', quote: backtick[1] as 'sq' | 'dq' | undefined };
+    }
+
+    return { kind: token as Exclude<QuoteKind, 'code' | 'bt'> };
   });
 }
 
@@ -124,6 +133,8 @@ function serializeQuoteState (stack: LexFrame[]): QuoteState {
         return `${frame.arith ? 'ar' : 'cs'}${frame.depth}`;
       case 'hd':
         return `hd:${encodeURIComponent(frame.delimiter)}`;
+      case 'bt':
+        return frame.quote ? `bt:${frame.quote}` : 'bt';
       default:
         return frame.kind;
     }
@@ -330,23 +341,32 @@ function lexStep (input: string, i: number, stack: LexFrame[]): number {
   // ANSI-C quoting fecha com aspa simples; crase fecha com crase
   if ((top.kind === 'ansi' && ch === "'") || (top.kind === 'bt' && ch === '`')) {
     stack.pop();
+  } else if (top.kind === 'bt' && (ch === "'" || ch === '"')) {
+    const quote = ch === "'" ? 'sq' : 'dq';
+
+    // Abre ou fecha a string dentro das crases; a outra aspa, dentro dela, é texto
+    if (top.quote === undefined || top.quote === quote) {
+      top.quote = top.quote ? undefined : quote;
+    }
   }
 
   return 1;
 }
 
 /**
- * Função para verificar se, a partir do estado de aspas vindo da linha anterior, a linha atual
- * pertence a um heredoc declarado dentro de uma substituição de comando (corpo ou delimitador).
- * Essas linhas devem ser preservadas sem reindentação: o conteúdo do heredoc é literal e o
- * delimitador de `<<EOF` só é reconhecido pelo shell na coluna original.
+ * Função para verificar se um estado de aspas está dentro de texto literal: uma string (`'...'`,
+ * `"..."` ou `$'...'`) ou um heredoc declarado dentro de uma substituição de comando. Os espaços desse
+ * texto fazem parte do dado (Python, YAML, mensagens), e o delimitador de `<<EOF` só é reconhecido pelo
+ * shell na coluna original, então a linha que começa nesse estado é preservada sem reindentação.
+ * Dentro de `"$(...)"` e de crases há código, que pode ser reindentado.
  * @param state - O estado de aspas vindo da linha anterior.
- * @returns `true` se a linha pertence a um heredoc aninhado.
+ * @returns `true` se o estado for de texto literal.
  */
-export function isNestedHeredocLine (state: QuoteState): boolean {
+export function isLiteralQuoteState (state: QuoteState): boolean {
   const stack = parseQuoteState(state);
+  const top = stack[stack.length - 1];
 
-  return stack[stack.length - 1]?.kind === 'hd';
+  return top !== undefined && top.kind !== 'cs' && !(top.kind === 'bt' && top.quote === undefined);
 }
 
 /**

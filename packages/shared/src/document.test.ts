@@ -106,6 +106,16 @@ describe('updateIndentAfterLineWithContinuation', () => {
   });
 });
 
+describe('linhas de texto literal', () => {
+  it('trimTrailingWhitespace mantém os espaços das linhas indicadas', () => {
+    expect(trimTrailingWhitespace(['a  ', 'b  '], true, new Set([1]))).toEqual(['a', 'b  ']);
+  });
+
+  it('reduceBlankLines mantém as linhas em branco indicadas e volta a contar depois delas', () => {
+    expect(reduceBlankLines(['', '', ' ', '', '', 'a'], 1, new Set([2]))).toEqual(['', ' ', '', 'a']);
+  });
+});
+
 describe('formatTextGeneric', () => {
   const defaultOpts: FormatterOptions = {
     indentSize: 2,

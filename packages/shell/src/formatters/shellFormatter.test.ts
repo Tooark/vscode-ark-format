@@ -1030,13 +1030,13 @@ describe('ShellFormatter.formatText', () => {
       '  sev_count=$(jq -r ' + '\\',
       '    --arg sev "$sev_upper" ' + '\\',
       "    '[",
-      '      .Results[]? |',
-      '      (',
-      '        (.Vulnerabilities[]? // empty),',
-      '        (.Misconfigurations[]? // empty),',
-      '        (.Secrets[]? // empty)',
-      '      ) | select(.Severity == $sev)',
-      "    ] | length' " + '\\',
+      '  .Results[]? |',
+      '  (',
+      '    (.Vulnerabilities[]? // empty),',
+      '    (.Misconfigurations[]? // empty),',
+      '    (.Secrets[]? // empty)',
+      '  ) | select(.Severity == $sev)',
+      "] | length' " + '\\',
       '    "$output" 2>/dev/null || echo "0")',
       '  vuln_found_count=$((vuln_found_count + sev_count))',
       'done',
@@ -1064,9 +1064,9 @@ describe('ShellFormatter.formatText', () => {
       '  --arg schema "ci-tools-report" ' + '\\',
       '  --arg version "1.0" ' + '\\',
       "  '{",
-      '    schema: $schema,',
-      '    version: $version',
-      "  }' > \"$output_file\"",
+      '  schema: $schema,',
+      '  version: $version',
+      "}' > \"$output_file\"",
       '',
     ].join('\n');
 
@@ -1094,8 +1094,8 @@ describe('ShellFormatter.formatText', () => {
       '  jq -n ' + '\\',
       '    --arg schema "ci-tools-report" ' + '\\',
       "    '{",
-      '      schema: $schema',
-      "    }' > \"$output_file\"",
+      '  schema: $schema',
+      "}' > \"$output_file\"",
       '  log "Wrapped report saved"',
       '}',
       '',
@@ -1105,7 +1105,7 @@ describe('ShellFormatter.formatText', () => {
     expect(result).toBe(expected);
   });
 
-  it('normalizes excessive indentation in multiline jq summary string', () => {
+  it('keeps the indentation inside a multiline jq summary string', () => {
     const input = [
       'severity_summary=$(jq -r ' + '\\',
       '  --arg sevs "$fail_severity" \'' ,
@@ -1121,12 +1121,12 @@ describe('ShellFormatter.formatText', () => {
     const expected = [
       'severity_summary=$(jq -r ' + '\\',
       '  --arg sevs "$fail_severity" \'' ,
-      '  ($sevs | split(",") | map(gsub("^\\\\s+|\\\\s+$"; "") | ascii_upcase)) as $slist',
-      '  | [ .Results[]? | ((.Vulnerabilities[]? // empty), (.Misconfigurations[]? // empty), (.Secrets[]? // empty)) ] as $v',
-      '  | $slist',
-      '  | map(. as $sev | "\\($sev): \\($v | map(select(.Severity == $sev)) | length)")',
-      '  | .[]',
-      '  \'' + ' "$output" 2>/dev/null || true)',
+      '        ($sevs | split(",") | map(gsub("^\\\\s+|\\\\s+$"; "") | ascii_upcase)) as $slist',
+      '        | [ .Results[]? | ((.Vulnerabilities[]? // empty), (.Misconfigurations[]? // empty), (.Secrets[]? // empty)) ] as $v',
+      '        | $slist',
+      '        | map(. as $sev | "\\($sev): \\($v | map(select(.Severity == $sev)) | length)")',
+      '        | .[]',
+      '        \'' + ' "$output" 2>/dev/null || true)',
       '',
     ].join('\n');
 
@@ -1829,6 +1829,80 @@ describe('ShellFormatter: block opened by "(" at the end of the line', () => {
   it('uses the configured indentation', () => {
     expect(format('x=(\na\n)\n', { indentStyle: 'tab' })).toBe('x=(\n\ta\n)\n');
     expect(format('x=(\na\n)\n', { indentSize: 4 })).toBe('x=(\n    a\n)\n');
+  });
+});
+
+describe('ShellFormatter: text of multi-line strings and heredocs', () => {
+  it.each([
+    ['Python code', ["python -c 'for i in range(2):", "    print(i)'"]],
+    ['YAML in a variable', ["cfg='server:", '  port: 80', "  name: api'"]],
+    ['text in double quotes', ['echo "Usage: app [options]', '      -h  help', ' -v  version"']],
+    ['ANSI-C quoting', ["printf $'a", "      b\\'", "   c'"]],
+    ['lines in column 0 that look like code', ["echo 'if a; then", 'done', '}', "fi'"]],
+    ['jq filter in a variable (reported snippet)', ["filter='.items[] | {", '        name: .user.name,', "        url: .user.link }'"]],
+    ['text between two strings of the same word', ["jq '.a", '      | [ \'"$filter"\' ]', "   | .b' file"]],
+  ])('keeps the text as written at any level: %s', (_name, lines) => {
+    const [first, ...rest] = lines;
+    const wrap = (indent: string) => ['f() {', `${indent}${first}`, ...rest, `${indent}echo ok`, '}', ''].join('\n');
+
+    expect(format([...lines, ''].join('\n'))).toBe([...lines, ''].join('\n'));
+    expect(format(wrap('  '))).toBe(wrap('  '));
+    expect(format(wrap('      '))).toBe(wrap('  '));
+  });
+
+  it('keeps spaces at the end of lines and repeated blank lines in the text', () => {
+    const input = ["x='a  ", '', ' \t', '', "b  '  ", '', '', '', 'cat <<EOF  ', 'a  ', '', '  ', '', 'EOF  ', 'echo ok  ', ''].join('\n');
+    const expected = ["x='a  ", '', ' \t', '', "b  '", '', 'cat <<EOF', 'a  ', '', '  ', '', 'EOF', 'echo ok', ''].join('\n');
+
+    expect(format(input)).toBe(expected);
+    expect(format(expected)).toBe(expected);
+  });
+
+  it('keeps the text of a string that is never closed', () => {
+    const input = ["x='a  ", '', '', '', '  b  ', ''].join('\n');
+
+    expect(format(input)).toBe(input);
+  });
+
+  it('still indents the code inside "$(...)" and keeps the strings in it', () => {
+    const input = [
+      'f() {',
+      'x="$(',
+      'python -c \'if a:  ',
+      '    b\' |',
+      'sort   ',
+      '',
+      '',
+      '',
+      'uniq',
+      ')"',
+      '}',
+      '',
+    ].join('\n');
+
+    const expected = [
+      'f() {',
+      '  x="$(',
+      '  python -c \'if a:  ',
+      '    b\' |',
+      '  sort',
+      '',
+      '  uniq',
+      '  )"',
+      '}',
+      '',
+    ].join('\n');
+
+    expect(format(input)).toBe(expected);
+    expect(format(expected)).toBe(expected);
+  });
+
+  it('still indents the code inside backticks and keeps the strings in it', () => {
+    const input = ['f() {', 'x=`a |', 'b "it\'s', '    c" |', "d 'e", " f' `", 'echo ok', '}', ''].join('\n');
+    const expected = ['f() {', '  x=`a |', '    b "it\'s', '    c" |', "    d 'e", " f' `", '  echo ok', '}', ''].join('\n');
+
+    expect(format(input)).toBe(expected);
+    expect(format(expected)).toBe(expected);
   });
 });
 

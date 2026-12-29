@@ -4,7 +4,7 @@ import { buildRangeEdits } from '@tooark/ark-format-shared/edits';
 import { normalizeToLf, trimTrailingWhitespace, reduceBlankLines, updateIndentAfterLineWithContinuation } from './utils';
 import { applyShellSpacing, toShellSpacingConfig } from './shellSpacing';
 import { createInitialState, dedentBeforeLine, getControlText, indentAfterLine, indentAfterQuotedLine } from './shellIndent';
-import { detectHeredocInCode, getQuoteModeAfterLine } from './shellLex';
+import { detectHeredocInCode, getQuoteModeAfterLine, isLiteralQuoteState } from './shellLex';
 
 /**
  * Classe para formatar um intervalo de texto em um documento do Visual Studio Code usando as opções fornecidas.
@@ -37,6 +37,9 @@ export class ShellRangeFormatter {
     const rawLines = textLf.split('\n');
     const indentUnit = this.opts.indentStyle === 'tab' ? '\t' : ' '.repeat(Math.max(0, this.opts.indentSize));
     const out: string[] = [];
+    // Índices (em out) das linhas que terminam dentro de texto literal: os espaços no fim delas e as
+    // linhas em branco fazem parte do texto.
+    const literalLines = new Set<number>();
     let quoteMode: QuoteState = 'code';
 
     // Verifica se a opção de reindentação está desativada.
@@ -56,12 +59,19 @@ export class ShellRangeFormatter {
           if (rawTrimmed === heredocEnd) {
             inHeredoc = false;
             heredocEnd = '';
+          } else {
+            literalLines.add(out.length - 1);
           }
 
           continue;
         }
 
         const nextQuoteMode = getQuoteModeAfterLine(raw, quoteMode);
+        const endsInLiteral = isLiteralQuoteState(nextQuoteMode);
+
+        if (endsInLiteral) {
+          literalLines.add(out.length);
+        }
 
         // Preserva conteúdo literal de strings multilinha sem reprocessamento.
         if (quoteMode !== 'code') {
@@ -89,7 +99,7 @@ export class ShellRangeFormatter {
         }
 
         // Aplica o espaçamento de acordo com as opções fornecidas.
-        const spaced = applyShellSpacing(trimmedRest, toShellSpacingConfig(this.opts));
+        const spaced = applyShellSpacing(endsInLiteral ? rest : trimmedRest, toShellSpacingConfig(this.opts));
 
         out.push(leading + spaced);
 
@@ -104,8 +114,8 @@ export class ShellRangeFormatter {
 
       // Aplica o trim de espaços em branco e a redução de linhas em branco consecutivas, se necessário.
       let lines = out;
-      lines = trimTrailingWhitespace(lines, this.opts.trimTrailingWhitespace);
-      lines = reduceBlankLines(lines, this.opts.maxConsecutiveBlankLines);
+      lines = trimTrailingWhitespace(lines, this.opts.trimTrailingWhitespace, literalLines);
+      lines = reduceBlankLines(lines, this.opts.maxConsecutiveBlankLines, literalLines);
 
       return lines.join('\n');
     }
@@ -130,12 +140,19 @@ export class ShellRangeFormatter {
         if (rawTrimmed === st.heredocEnd) {
           st.inHeredoc = false;
           st.heredocEnd = '';
+        } else {
+          literalLines.add(out.length - 1);
         }
 
         continue;
       }
 
       const nextQuoteMode = getQuoteModeAfterLine(raw, quoteMode);
+      const endsInLiteral = isLiteralQuoteState(nextQuoteMode);
+
+      if (endsInLiteral) {
+        literalLines.add(out.length);
+      }
 
       // Preserva conteúdo literal de strings multilinha sem reprocessamento. O código depois da
       // string, na última linha, ainda conta para a indentação das linhas seguintes.
@@ -166,7 +183,7 @@ export class ShellRangeFormatter {
       dedentBeforeLine(controlText, st);
 
       // Aplica o espaçamento de acordo com as opções fornecidas.
-      const spaced = applyShellSpacing(lineForFormatting, toShellSpacingConfig(this.opts));
+      const spaced = applyShellSpacing(endsInLiteral ? raw.trimStart() : lineForFormatting, toShellSpacingConfig(this.opts));
 
       // Aplica a indentação de acordo com o estado atual
       const indentStr = indentUnit.repeat(Math.max(0, st.indent));
@@ -186,8 +203,8 @@ export class ShellRangeFormatter {
 
     // Aplica o trim de espaços em branco e a redução de linhas em branco consecutivas, se necessário.
     let lines = out;
-    lines = trimTrailingWhitespace(lines, this.opts.trimTrailingWhitespace);
-    lines = reduceBlankLines(lines, this.opts.maxConsecutiveBlankLines);
+    lines = trimTrailingWhitespace(lines, this.opts.trimTrailingWhitespace, literalLines);
+    lines = reduceBlankLines(lines, this.opts.maxConsecutiveBlankLines, literalLines);
 
     // Retorna o texto formatado como uma string, unindo as linhas com quebras de linha.
     return lines.join('\n');

@@ -4,7 +4,7 @@ import { applyShellSpacing, toShellSpacingConfig } from './shellSpacing';
 import { createInitialState, dedentBeforeLine, getControlText, indentAfterLine, trackParensInQuotedLine } from './shellIndent';
 import { buildFullDocumentEdits } from '@tooark/ark-format-shared/edits';
 import { isShebang } from '@tooark/ark-format-shared/lex';
-import { detectHeredocInCode, getQuoteModeAfterLine, isNestedHeredocLine } from './shellLex';
+import { detectHeredocInCode, getQuoteModeAfterLine, isLiteralQuoteState } from './shellLex';
 import { formatTextGeneric } from './utils';
 
 /**
@@ -45,8 +45,10 @@ export class ShellFormatter {
       getQuoteModeAfterLine,
       trackQuotedLine: trackParensInQuotedLine,
       applySpacing: (line: string, opts: ShellFormatterOptions) => applyShellSpacing(line, toShellSpacingConfig(opts)),
-      // Corpo e delimitador de heredoc dentro de "$(...)" multilinha são preservados sem reindentação.
-      isVerbatimQuoteLine: (_line: string, quoteMode: QuoteState) => isNestedHeredocLine(quoteMode)
+      // O texto de strings multilinha e de heredocs é um dado: é preservado sem reindentação e com os
+      // espaços no fim das linhas. O código dentro de "$(...)" e de crases ainda é reindentado.
+      isVerbatimQuoteLine: (_line: string, quoteMode: QuoteState) => isLiteralQuoteState(quoteMode),
+      preserveLiteralWhitespace: true
     });
   }
 }

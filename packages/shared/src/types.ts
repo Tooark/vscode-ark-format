@@ -173,6 +173,7 @@ export interface FormatterOptions {
  * - `isBlockCommentKeyword`: Função opcional para identificar palavras-chave dentro do bloco de comentário (ex.: `.SYNOPSIS`), usada ao reindentar o bloco.
  * - `formatBlockComments`: Se habilitado, reindenta o conteúdo do bloco de comentário usando o tamanho de indentação configurado; caso contrário, preserva o bloco sem alterações.
  * - `isVerbatimQuoteLine`: Função opcional para indicar, a partir do modo de aspas vindo da linha anterior, que uma linha de string multilinha deve ser preservada sem reindentação (ex.: corpo e delimitador de um heredoc declarado dentro da string, cujo delimitador precisa permanecer na coluna original).
+ * - `preserveLiteralWhitespace`: Se habilitado, as linhas que terminam dentro de um heredoc ou de um modo de aspas indicado por `isVerbatimQuoteLine` mantêm os espaços no fim e as linhas em branco repetidas, que fazem parte do texto.
  * - `trackQuotedLine`: Função opcional chamada para cada linha que começa e termina dentro de uma string multilinha, com o código que houver no meio dela, para atualizar o estado (ex.: contagem de parênteses). A linha em que a string termina passa por `indentAfterLine`.
  */
 export interface FormatTextGenericParams<State extends FormatTextState, QuoteKind extends string, Opts extends FormatterOptions> {
@@ -191,6 +192,7 @@ export interface FormatTextGenericParams<State extends FormatTextState, QuoteKin
   isBlockCommentKeyword?: (trimmed: string) => boolean;
   formatBlockComments?: boolean;
   isVerbatimQuoteLine?: (line: string, quoteMode: QuoteKind) => boolean;
+  preserveLiteralWhitespace?: boolean;
   trackQuotedLine?: (controlText: string, st: State) => void;
 }
 

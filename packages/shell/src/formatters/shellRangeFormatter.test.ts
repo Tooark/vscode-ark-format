@@ -137,6 +137,13 @@ describe('ShellRangeFormatter multiline strings and heredocs', () => {
     expect(lines[3]).toBe('echo next');
   });
 
+  it.each([true, false])('keeps trailing spaces and blank lines of strings and heredocs (reindent: %s)', (reindent) => {
+    const input = "x='a  \n\n  \n\nb  '  \n\n\n\ncat <<EOF  \na  \n\n\n\nEOF  \necho ok  ";
+    const expected = "x='a  \n\n  \n\nb  '\n\ncat <<EOF\na  \n\n\n\nEOF\necho ok";
+
+    expect(formatRange(input, { reindent })).toBe(expected);
+  });
+
   it('does not apply spacing inside multiline strings when reindent is false', () => {
     const input = 'msg="a\ncmd  x\nb"';
     const result = formatRange(input, { reindent: false });
