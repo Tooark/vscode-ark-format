@@ -4,6 +4,7 @@ import { applyShellSpacing, toShellSpacingConfig } from './shellSpacing';
 import { createInitialState, dedentBeforeLine, getControlText, indentAfterLine, trackParensInQuotedLine } from './shellIndent';
 import { buildFullDocumentEdits } from '@tooark/ark-format-shared/edits';
 import { isShebang } from '@tooark/ark-format-shared/lex';
+import { reindentEmbeddedProgram } from './shellEmbedded';
 import { detectHeredocInCode, getQuoteModeAfterLine, isLiteralQuoteState } from './shellLex';
 import { formatTextGeneric } from './utils';
 
@@ -48,7 +49,9 @@ export class ShellFormatter {
       // O texto de strings multilinha e de heredocs é um dado: é preservado sem reindentação e com os
       // espaços no fim das linhas. O código dentro de "$(...)" e de crases ainda é reindentado.
       isVerbatimQuoteLine: (_line: string, quoteMode: QuoteState) => isLiteralQuoteState(quoteMode),
-      preserveLiteralWhitespace: true
+      preserveLiteralWhitespace: true,
+      // Programas jq e awk são a exceção: neles o recuo não tem significado e acompanha o bloco.
+      reindentQuotedBlock: (block) => reindentEmbeddedProgram(block, this.opts)
     });
   }
 }

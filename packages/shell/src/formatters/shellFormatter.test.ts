@@ -1030,13 +1030,13 @@ describe('ShellFormatter.formatText', () => {
       '  sev_count=$(jq -r ' + '\\',
       '    --arg sev "$sev_upper" ' + '\\',
       "    '[",
-      '  .Results[]? |',
-      '  (',
-      '    (.Vulnerabilities[]? // empty),',
-      '    (.Misconfigurations[]? // empty),',
-      '    (.Secrets[]? // empty)',
-      '  ) | select(.Severity == $sev)',
-      "] | length' " + '\\',
+      '      .Results[]? |',
+      '      (',
+      '        (.Vulnerabilities[]? // empty),',
+      '        (.Misconfigurations[]? // empty),',
+      '        (.Secrets[]? // empty)',
+      '      ) | select(.Severity == $sev)',
+      "    ] | length' " + '\\',
       '    "$output" 2>/dev/null || echo "0")',
       '  vuln_found_count=$((vuln_found_count + sev_count))',
       'done',
@@ -1064,9 +1064,9 @@ describe('ShellFormatter.formatText', () => {
       '  --arg schema "ci-tools-report" ' + '\\',
       '  --arg version "1.0" ' + '\\',
       "  '{",
-      '  schema: $schema,',
-      '  version: $version',
-      "}' > \"$output_file\"",
+      '    schema: $schema,',
+      '    version: $version',
+      "  }' > \"$output_file\"",
       '',
     ].join('\n');
 
@@ -1094,8 +1094,8 @@ describe('ShellFormatter.formatText', () => {
       '  jq -n ' + '\\',
       '    --arg schema "ci-tools-report" ' + '\\',
       "    '{",
-      '  schema: $schema',
-      "}' > \"$output_file\"",
+      '      schema: $schema',
+      "    }' > \"$output_file\"",
       '  log "Wrapped report saved"',
       '}',
       '',
@@ -1105,7 +1105,7 @@ describe('ShellFormatter.formatText', () => {
     expect(result).toBe(expected);
   });
 
-  it('keeps the indentation inside a multiline jq summary string', () => {
+  it('normalizes excessive indentation in multiline jq summary string', () => {
     const input = [
       'severity_summary=$(jq -r ' + '\\',
       '  --arg sevs "$fail_severity" \'' ,
@@ -1121,12 +1121,12 @@ describe('ShellFormatter.formatText', () => {
     const expected = [
       'severity_summary=$(jq -r ' + '\\',
       '  --arg sevs "$fail_severity" \'' ,
-      '        ($sevs | split(",") | map(gsub("^\\\\s+|\\\\s+$"; "") | ascii_upcase)) as $slist',
-      '        | [ .Results[]? | ((.Vulnerabilities[]? // empty), (.Misconfigurations[]? // empty), (.Secrets[]? // empty)) ] as $v',
-      '        | $slist',
-      '        | map(. as $sev | "\\($sev): \\($v | map(select(.Severity == $sev)) | length)")',
-      '        | .[]',
-      '        \'' + ' "$output" 2>/dev/null || true)',
+      '    ($sevs | split(",") | map(gsub("^\\\\s+|\\\\s+$"; "") | ascii_upcase)) as $slist',
+      '    | [ .Results[]? | ((.Vulnerabilities[]? // empty), (.Misconfigurations[]? // empty), (.Secrets[]? // empty)) ] as $v',
+      '    | $slist',
+      '    | map(. as $sev | "\\($sev): \\($v | map(select(.Severity == $sev)) | length)")',
+      '    | .[]',
+      '  \'' + ' "$output" 2>/dev/null || true)',
       '',
     ].join('\n');
 
@@ -1840,7 +1840,7 @@ describe('ShellFormatter: text of multi-line strings and heredocs', () => {
     ['ANSI-C quoting', ["printf $'a", "      b\\'", "   c'"]],
     ['lines in column 0 that look like code', ["echo 'if a; then", 'done', '}', "fi'"]],
     ['jq filter in a variable (reported snippet)', ["filter='.items[] | {", '        name: .user.name,', "        url: .user.link }'"]],
-    ['text between two strings of the same word', ["jq '.a", '      | [ \'"$filter"\' ]', "   | .b' file"]],
+    ['text between two strings of the same word', ["filter='.a", '      | [ \'"$other"\' ]', "   | .b'"]],
   ])('keeps the text as written at any level: %s', (_name, lines) => {
     const [first, ...rest] = lines;
     const wrap = (indent: string) => ['f() {', `${indent}${first}`, ...rest, `${indent}echo ok`, '}', ''].join('\n');
@@ -1903,6 +1903,106 @@ describe('ShellFormatter: text of multi-line strings and heredocs', () => {
 
     expect(format(input)).toBe(expected);
     expect(format(expected)).toBe(expected);
+  });
+});
+
+describe('ShellFormatter: multi-line jq and awk programs', () => {
+  it('puts the body one level deeper than the line that opens the quote', () => {
+    const input = [
+      'f() {',
+      'printf "%s" "$x" | jq -s --argjson e "$E" \'',
+      'if length == 0 then $e',
+      '  else map(.code) end\'',
+      'x="$(LC_ALL=C awk -F: -v a=1 \'',
+      '            /a/ { print }',
+      '              # it is a comment',
+      '',
+      '',
+      '            END { print a }',
+      '        \' "$f")"',
+      '}',
+      '',
+    ].join('\n');
+
+    const expected = [
+      'f() {',
+      '  printf "%s" "$x" | jq -s --argjson e "$E" \'',
+      '    if length == 0 then $e',
+      '      else map(.code) end\'',
+      '  x="$(LC_ALL=C awk -F: -v a=1 \'',
+      '    /a/ { print }',
+      '      # it is a comment',
+      '',
+      '',
+      '    END { print a }',
+      '  \' "$f")"',
+      '}',
+      '',
+    ].join('\n');
+
+    expect(format(input)).toBe(expected);
+    expect(format(expected)).toBe(expected);
+  });
+
+  it('moves a program that starts on the line of the quote together with the command', () => {
+    const input = ['if a; then', "awk '/a/ { next }", '  /b/ { x = 1 }', "/c/ { y }' f", 'fi', ''].join('\n');
+    const expected = ['if a; then', "  awk '/a/ { next }", '    /b/ { x = 1 }', "  /c/ { y }' f", 'fi', ''].join('\n');
+
+    expect(format(input)).toBe(expected);
+    expect(format(expected)).toBe(expected);
+  });
+
+  it('does not leave the program to the left of the command', () => {
+    const input = ['if a; then', "  jq '.a", '| .b', "  | .c' f", 'fi', ''].join('\n');
+    const expected = ['if a; then', "  jq '.a", '  | .b', "    | .c' f", 'fi', ''].join('\n');
+
+    expect(format(input)).toBe(expected);
+    expect(format(expected)).toBe(expected);
+  });
+
+  it('uses the configured indentation', () => {
+    const input = "f() {\n    jq '\n        .a\n          | .b\n    ' f\n}\n";
+
+    expect(format(input, { indentStyle: 'tab', indentSize: 4 })).toBe("f() {\n\tjq '\n\t\t.a\n\t\t  | .b\n\t' f\n}\n");
+    expect(format("f() {\n\tjq '\n\t\t.a\n\t' f\n}\n", { indentSize: 4 })).toBe("f() {\n    jq '\n        .a\n    ' f\n}\n");
+  });
+
+  it.each([
+    ['value of a jq option', ["jq -n --arg t 'a", "      b' '$t'"]],
+    ['value of an awk option', ["awk -v 'a", "      b' '{ print }'"]],
+    ['argument after the program', ["jq '.a' 'x", "      y'"]],
+    ['program read from a file', ["jq -f prog.jq 'x", "      y'"]],
+    ['unknown option', ["jq --unknown 'x", "      y'"]],
+    ['line break inside a jq string', ['jq \'.a = "x', '      y" | .b', "      | .c' f"]],
+    ['line break inside a jq string after an interpolation', ['jq \'"\\(.a | "b" + (1 | c)) x', '      y"\' f']],
+    ['awk string continued with a backslash', ['awk \'{ print "a\\', '      b" }\' f']],
+    ['redirection before the program', ["jq < f '.a", "      | .b'"]],
+    ['program in double quotes', ['jq ".a', '      | .b" f']],
+    ['program after another string of the same word', ["jq '.a'\"$b\"'", "      | .c' f"]],
+    ['two multi-line strings', ['jq --arg a "x', "      y\" '.a", "      | .b' f"]],
+    ['name that only contains jq', ["my-jq '.a", "      | .b' f"]],
+    ['another command after jq', ["jq . f; echo 'a", "      b'"]],
+    ['another command that receives jq as a word', ["echo jq 'a", "      b'"]],
+    ['name of an object property', ["constructor 'a", "      b'"]],
+  ])('keeps the text as written: %s', (_name, lines) => {
+    const input = ['f() {', ...lines, '}', ''].join('\n');
+    const expected = ['f() {', `  ${lines[0]}`, ...lines.slice(1), '}', ''].join('\n');
+
+    expect(format(input)).toBe(expected);
+  });
+
+  it.each([
+    "jq '\"\\(.a | \"b\" + (1 | c)",
+    "jq '.a # \"comment",
+    "jq '.a | \"x \\\" y\"",
+    "if ! jq -e '.a",
+    'x=$(echo $(date) | gojq -rn --indent 2 \'.a',
+    "/usr/bin/gawk -F'\\t' -- '/a/",
+    'case $x in a) jq \'.a',
+  ])('recognizes the program in "%s"', (opening) => {
+    const lines = format(`f() {\n${opening}\n  z' f\n`).split('\n');
+
+    expect(lines[2]).toBe("    z' f");
   });
 });
 

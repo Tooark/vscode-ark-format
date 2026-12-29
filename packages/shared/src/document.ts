@@ -203,6 +203,7 @@ export function formatTextGeneric<State extends FormatTextState, QuoteKind exten
     formatBlockComments,
     isVerbatimQuoteLine,
     preserveLiteralWhitespace,
+    reindentQuotedBlock,
     trackQuotedLine
   } = params;
 
@@ -217,6 +218,8 @@ export function formatTextGeneric<State extends FormatTextState, QuoteKind exten
   let quoteIndentOffset = 0;
   let quoteBlockIndentLevel = 0;
   let quoteBuffer: string[] = [];
+  let quoteModes: QuoteKind[] = [];
+  let quoteOpening = { openingIndex: 0, openingIndent: '' };
   // Índices (em quoteBuffer) das linhas que devem ser preservadas sem reindentação.
   let quoteVerbatim = new Set<number>();
   // Índices (em quoteBuffer e em out) das linhas cujos espaços no fim e linhas em branco são texto literal.
@@ -284,7 +287,7 @@ export function formatTextGeneric<State extends FormatTextState, QuoteKind exten
   };
 
   // Itera sobre cada linha do texto original, aplicando a formatação conforme as regras configuradas.
-  for (const raw of rawLines) {
+  for (const [lineIndex, raw] of rawLines.entries()) {
     // Trim da linha para análise de controle, mas mantém o raw original para formatação e saída.
     const rawTrimmed = raw.trim();
     const lineForFormatting = opts.trimTrailingWhitespace ? rawTrimmed : raw.trimStart();
@@ -331,12 +334,14 @@ export function formatTextGeneric<State extends FormatTextState, QuoteKind exten
       }
 
       quoteBuffer.push(raw);
+      quoteModes.push(quoteMode);
 
       // Verifica se o modo de aspas mudou para 'code', indicando o fim de um bloco de aspas multilinha, e processa o buffer de aspas.
       if (nextQuoteMode === 'code') {
         // As linhas literais não participam do cálculo da indentação mínima do bloco.
         const minLeading = getMinimumLeadingWhitespace(quoteBuffer.filter((_, idx) => !quoteVerbatim.has(idx)));
         const indentStr = indentUnit.repeat(Math.max(0, quoteBlockIndentLevel));
+        const reindented = reindentQuotedBlock?.({ rawLines, ...quoteOpening, lines: quoteBuffer, quoteModes });
 
         // Itera sobre cada linha do buffer de aspas para aplicar a indentação correta
         for (let idx = 0; idx < quoteBuffer.length; idx++) {
@@ -345,6 +350,13 @@ export function formatTextGeneric<State extends FormatTextState, QuoteKind exten
 
           if (quoteLiteral.has(idx)) {
             literalLines.add(out.length);
+          }
+
+          // Bloco já reindentado de acordo com a linguagem do conteúdo
+          if (reindented) {
+            out.push(reindented[idx]);
+
+            continue;
           }
 
           // Linha literal: preservada exatamente como no original
@@ -366,6 +378,7 @@ export function formatTextGeneric<State extends FormatTextState, QuoteKind exten
 
         // Limpa o buffer de aspas e atualiza a indentação após processar o bloco de aspas multilinha.
         quoteBuffer = [];
+        quoteModes = [];
         quoteVerbatim = new Set<number>();
         quoteLiteral = new Set<number>();
         updateIndentAfterLineWithContinuation(controlText, st, indentAfterLine);
@@ -423,6 +436,7 @@ export function formatTextGeneric<State extends FormatTextState, QuoteKind exten
       const spaced = applySpacing(opensLiteral ? raw.trimStart() : lineForFormatting, opts);
       const indentStr = indentUnit.repeat(Math.max(0, st.indent));
       out.push(indentStr + spaced);
+      quoteOpening = { openingIndex: lineIndex, openingIndent: indentStr };
     }
 
     // Aplica indentação após processar a linha atual, considerando o texto de controle e o estado de continuação.

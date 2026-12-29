@@ -617,3 +617,59 @@ export function detectHeredocInCode (trimmed: string): string | null {
 
   return null;
 }
+
+/**
+ * Função para obter as palavras do comando que contém a string ainda aberta no fim do texto. Em
+ * `x=$(jq --arg a "$b" '.c |`, as palavras são `jq`, `--arg`, `a` e `"$b"`, e a palavra aberta é `'.c |`.
+ * @param input - O texto do comando, com as linhas continuadas por `\` já unidas.
+ * @returns As palavras antes da string (com as aspas) e a palavra aberta, ou null se não houver string
+ * aberta ou se o comando tiver um redirecionamento antes dela.
+ */
+export function splitOpenCommand (input: string): { words: string[]; openWord: string } | null {
+  const stack: LexFrame[] = [];
+  // Um item por parêntese aberto: ao fechar, continua o comando de fora
+  const outer: Array<{ words: string[]; word: string }> = [];
+  let words: string[] = [];
+  let word = '';
+
+  const endWord = (): void => {
+    if (word !== '') {
+      words.push(word);
+      word = '';
+    }
+  };
+
+  for (let i = 0; i < input.length;) {
+    const top = stack[stack.length - 1];
+    const inCode = top === undefined || top.kind === 'cs';
+    const depth = stack.length;
+    const ch = input[i];
+    const consumed = lexStep(input, i, stack);
+    const opensSubstitution = !inCode && stack.length > depth;
+
+    // `(` e `$(` começam outro comando; o `)` volta ao anterior, ou encerra um padrão de `case`
+    if (opensSubstitution || (inCode && ch === '(')) {
+      outer.push({ words, word: `${word}(` });
+      words = [];
+      word = '';
+    } else if (inCode && ch === ')') {
+      const previous = outer.pop();
+
+      words = previous?.words ?? [];
+      word = previous ? `${previous.word})` : '';
+    } else if (inCode && /\s/.test(ch)) {
+      endWord();
+    } else if (inCode && /[;&|]/.test(ch)) {
+      words = [];
+      word = '';
+    } else if (inCode && /[<>]/.test(ch)) {
+      return null;
+    } else {
+      word += input.slice(i, i + consumed);
+    }
+
+    i += consumed;
+  }
+
+  return stack.length > 0 ? { words, openWord: word } : null;
+}

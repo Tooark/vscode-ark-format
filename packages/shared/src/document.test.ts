@@ -308,6 +308,33 @@ describe('formatTextGeneric', () => {
     expect(result).toBe('x="open\n  line2\nline3\n');
   });
 
+  it('uses the lines returned by reindentQuotedBlock and falls back to the default rule', () => {
+    const blocks: unknown[] = [];
+    const run = (reindent: boolean) => formatTextGeneric<FormatTextState, string, FormatterOptions>({
+      originalText: 'x="a  \n   b  \n\n\n c"\n',
+      opts: defaultOpts,
+      createInitialState: createState,
+      dedentBeforeLine: () => { },
+      indentAfterLine: () => { },
+      isShebang: () => false,
+      detectHeredocInCode: () => null,
+      getCodePartsOnly: (line, mode) => (mode === 'code' ? line : ''),
+      getQuoteModeAfterLine: (line, mode) => (line.includes('"') ? (mode === 'code' ? 'double' : 'code') : mode),
+      applySpacing: (line) => line,
+      isVerbatimQuoteLine: () => true,
+      preserveLiteralWhitespace: true,
+      reindentQuotedBlock: (block) => {
+        blocks.push(block);
+
+        return reindent ? block.lines.map((line) => `>${line}`) : null;
+      }
+    });
+
+    expect(run(true)).toBe('x="a  \n>   b  \n>\n>\n> c"\n');
+    expect(run(false)).toBe('x="a  \n   b  \n\n\n c"\n');
+    expect(blocks[0]).toMatchObject({ openingIndex: 0, openingIndent: '', quoteModes: ['double', 'double', 'double', 'double'] });
+  });
+
   it('keeps verbatim lines of a multiline quote unchanged and out of the block indentation', () => {
     // Linhas marcadas por isVerbatimQuoteLine (ex.: heredoc dentro da string) não são reindentadas
     // nem influenciam a indentação mínima usada para as demais linhas do bloco.

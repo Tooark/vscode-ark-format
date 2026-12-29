@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { isShebang, isFullLineComment, splitByQuotesPreserve, detectHeredocInCode, findCommentStartInLine, getCodePartsOnly, getQuoteModeAfterLine, isLiteralQuoteState } from './shellLex';
+import { isShebang, isFullLineComment, splitByQuotesPreserve, detectHeredocInCode, findCommentStartInLine, getCodePartsOnly, getQuoteModeAfterLine, isLiteralQuoteState, splitOpenCommand } from './shellLex';
 
 describe('isShebang', () => {
   it('detects shebang lines', () => {
@@ -519,5 +519,22 @@ describe('escaped quotes outside of quotes', () => {
   it('keeps a trailing backslash (line continuation) as code', () => {
     expect(getQuoteModeAfterLine('echo a \\')).toBe('code');
     expect(getCodePartsOnly('echo a \\')).toBe('echo a \\');
+  });
+});
+
+describe('splitOpenCommand', () => {
+  it.each([
+    ["jq -n '.a", ['jq', '-n'], "'.a"],
+    ['a "b c" \\\' \'d', ['a', '"b c"', "\\'"], "'d"],
+    ["a; b && c | d 'e", ['d'], "'e"],
+    ['x="$(jq --arg a "$b" \'.c |', ['jq', '--arg', 'a', '"$b"'], "'.c |"],
+    ["jq --arg a $(date +%s) 'b", ['jq', '--arg', 'a', '$()'], "'b"],
+    ["a) jq 'b", ['jq'], "'b"],
+  ])('returns the words before the open string in "%s"', (input, words, openWord) => {
+    expect(splitOpenCommand(input)).toEqual({ words, openWord });
+  });
+
+  it.each(['jq .a', "jq '.a' f", "jq < f 'a"])('returns null for "%s"', (input) => {
+    expect(splitOpenCommand(input)).toBeNull();
   });
 });
