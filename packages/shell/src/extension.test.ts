@@ -299,4 +299,29 @@ describe('provider de intervalo', () => {
     // Sem edições: o `}` fecha a função mesmo com a continuação pendente (baseIndent 0)
     expect(edits).toEqual([]);
   });
+
+  it('leva para a seleção o bloco aberto por "(" antes dela', () => {
+    const { range } = activateWith({ 'rangeFormatting.reindent': true });
+    const selected = 'b\n)\necho after';
+    const document = makeDocument(`f() {\n  x=(\n    a\n${selected}\n}`, selected);
+    const selection = { start: { line: 3, character: 0 }, end: { line: 5, character: 10 } };
+
+    const edits = range.provideDocumentRangeFormattingEdits(document, selection, editorOptions, token);
+
+    // Item no nível 2, `)` alinhado à linha que abriu o array (nível 1) e a linha seguinte no nível 1
+    expect(edits.length).toBe(1);
+    expect(edits[0].newText).toBe('    b\n  )\n  echo after');
+  });
+
+  it('conta o código depois de uma string multilinha no cálculo do contexto', () => {
+    const { range } = activateWith({ 'rangeFormatting.reindent': true });
+    const document = makeDocument("(\n  x=$(jq '.a\n    .b' f)\n  echo 'a\n  b' | while read -r l; do\necho in", 'echo in');
+    const selection = { start: { line: 5, character: 0 }, end: { line: 5, character: 7 } };
+
+    const edits = range.provideDocumentRangeFormattingEdits(document, selection, editorOptions, token);
+
+    // Subshell +1 e `while` depois do fim da string +1: a seleção fica no nível 2
+    expect(edits.length).toBe(1);
+    expect(edits[0].newText).toBe('    echo in');
+  });
 });

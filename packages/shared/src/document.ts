@@ -36,16 +36,17 @@ export function applyLineEnding (textLf: string, mode: LineEnding, originalText:
  * Função para remover os espaços em branco no final de cada linha de um array de linhas, se a opção estiver habilitada.
  * @param lines O array de linhas a ser processado.
  * @param enabled Um booleano indicando se a remoção de espaços em branco no final das linhas deve ser aplicada.
+ * @param literalLines Índices das linhas de texto literal (string multilinha, heredoc), que não são alteradas.
  * @returns O array de linhas com os espaços em branco no final removidos, se a opção estiver habilitada; caso contrário, retorna as linhas originais.
  */
-export function trimTrailingWhitespace (lines: string[], enabled: boolean): string[] {
+export function trimTrailingWhitespace (lines: string[], enabled: boolean, literalLines?: ReadonlySet<number>): string[] {
   // Se a opção de remoção de espaços em branco no final das linhas não estiver habilitada, retorna as linhas originais.
   if (!enabled) {
     return lines;
   }
 
   // Remove os espaços em branco no final de cada linha usando uma expressão regular.
-  return lines.map(line => line.trimEnd());
+  return lines.map((line, index) => (literalLines?.has(index) ? line : line.trimEnd()));
 }
 
 /**
@@ -74,16 +75,17 @@ export function removeLeadingBlankLines (lines: string[], enabled: boolean): str
  * Função para reduzir o número de linhas em branco consecutivas em um array de linhas, limitando o número máximo de linhas em branco consecutivas.
  * @param lines O array de linhas a ser processado.
  * @param maxConsecutive O número máximo de linhas em branco consecutivas permitido.
+ * @param literalLines Índices das linhas de texto literal (string multilinha, heredoc), que são sempre mantidas.
  * @returns O array de linhas com o número de linhas em branco consecutivas reduzido, limitando ao número máximo especificado.
  */
-export function reduceBlankLines (lines: string[], maxConsecutive: number): string[] {
+export function reduceBlankLines (lines: string[], maxConsecutive: number, literalLines?: ReadonlySet<number>): string[] {
   const out: string[] = [];
   let blanks = 0;
 
   // Itera sobre cada linha do array de linhas para reduzir o número de linhas em branco consecutivas.
-  for (const line of lines) {
-    // Verifica se a linha é vazia ou contém apenas espaços em branco.
-    if (line.trim() === '') {
+  for (const [index, line] of lines.entries()) {
+    // Verifica se a linha é vazia ou contém apenas espaços em branco, fora de texto literal.
+    if (line.trim() === '' && !literalLines?.has(index)) {
       blanks++;
 
       // Verifica se o número de linhas em branco consecutivas é menor ou igual ao número máximo permitido
@@ -199,7 +201,10 @@ export function formatTextGeneric<State extends FormatTextState, QuoteKind exten
     isBlockCommentEnd,
     isBlockCommentKeyword,
     formatBlockComments,
-    isVerbatimQuoteLine
+    isVerbatimQuoteLine,
+    preserveLiteralWhitespace,
+    reindentQuotedBlock,
+    trackQuotedLine
   } = params;
 
   // Normaliza os finais de linha do texto original para LF e divide o texto em linhas.
@@ -213,12 +218,22 @@ export function formatTextGeneric<State extends FormatTextState, QuoteKind exten
   let quoteIndentOffset = 0;
   let quoteBlockIndentLevel = 0;
   let quoteBuffer: string[] = [];
+  let quoteModes: QuoteKind[] = [];
+  let quoteOpening = { openingIndex: 0, openingIndent: '' };
   // Índices (em quoteBuffer) das linhas que devem ser preservadas sem reindentação.
   let quoteVerbatim = new Set<number>();
+  // Índices (em quoteBuffer e em out) das linhas cujos espaços no fim e linhas em branco são texto literal.
+  let quoteLiteral = new Set<number>();
+  const literalLines = new Set<number>();
   let inBlockComment = false;
   let blockCommentBuffer: string[] = [];
   let blockCommentIndentLevel = 0;
   const out: string[] = [];
+
+  // Indica se a linha termina dentro de texto literal: o que vem depois do último caractere visível
+  // dela (espaços e a própria quebra de linha) faz parte do texto.
+  const endsInLiteral = (raw: string, nextQuoteMode: QuoteKind): boolean =>
+    Boolean(preserveLiteralWhitespace && nextQuoteMode !== 'code' && isVerbatimQuoteLine?.(raw, nextQuoteMode));
 
   // Função auxiliar para descarregar o buffer de um bloco de comentário (<# ... #>) na saída.
   // Quando `formatBlockComments` está desabilitado, o bloco é preservado sem alterações;
@@ -272,7 +287,7 @@ export function formatTextGeneric<State extends FormatTextState, QuoteKind exten
   };
 
   // Itera sobre cada linha do texto original, aplicando a formatação conforme as regras configuradas.
-  for (const raw of rawLines) {
+  for (const [lineIndex, raw] of rawLines.entries()) {
     // Trim da linha para análise de controle, mas mantém o raw original para formatação e saída.
     const rawTrimmed = raw.trim();
     const lineForFormatting = opts.trimTrailingWhitespace ? rawTrimmed : raw.trimStart();
@@ -287,6 +302,8 @@ export function formatTextGeneric<State extends FormatTextState, QuoteKind exten
       if (rawTrimmed === st.heredocEnd) {
         st.inHeredoc = false;
         st.heredocEnd = '';
+      } else if (preserveLiteralWhitespace) {
+        literalLines.add(out.length - 1);
       }
 
       continue;
@@ -312,18 +329,35 @@ export function formatTextGeneric<State extends FormatTextState, QuoteKind exten
         quoteVerbatim.add(quoteBuffer.length);
       }
 
+      if (endsInLiteral(raw, nextQuoteMode)) {
+        quoteLiteral.add(quoteBuffer.length);
+      }
+
       quoteBuffer.push(raw);
+      quoteModes.push(quoteMode);
 
       // Verifica se o modo de aspas mudou para 'code', indicando o fim de um bloco de aspas multilinha, e processa o buffer de aspas.
       if (nextQuoteMode === 'code') {
         // As linhas literais não participam do cálculo da indentação mínima do bloco.
         const minLeading = getMinimumLeadingWhitespace(quoteBuffer.filter((_, idx) => !quoteVerbatim.has(idx)));
         const indentStr = indentUnit.repeat(Math.max(0, quoteBlockIndentLevel));
+        const reindented = reindentQuotedBlock?.({ rawLines, ...quoteOpening, lines: quoteBuffer, quoteModes });
 
         // Itera sobre cada linha do buffer de aspas para aplicar a indentação correta
         for (let idx = 0; idx < quoteBuffer.length; idx++) {
           const qline = quoteBuffer[idx];
           const qtrimmed = qline.trim();
+
+          if (quoteLiteral.has(idx)) {
+            literalLines.add(out.length);
+          }
+
+          // Bloco já reindentado de acordo com a linguagem do conteúdo
+          if (reindented) {
+            out.push(reindented[idx]);
+
+            continue;
+          }
 
           // Linha literal: preservada exatamente como no original
           if (quoteVerbatim.has(idx)) {
@@ -344,9 +378,14 @@ export function formatTextGeneric<State extends FormatTextState, QuoteKind exten
 
         // Limpa o buffer de aspas e atualiza a indentação após processar o bloco de aspas multilinha.
         quoteBuffer = [];
+        quoteModes = [];
         quoteVerbatim = new Set<number>();
+        quoteLiteral = new Set<number>();
         updateIndentAfterLineWithContinuation(controlText, st, indentAfterLine);
         quoteIndentOffset = 0;
+      } else {
+        // A linha termina dentro de uma string, mas pode ter código no meio (ex.: parênteses).
+        trackQuotedLine?.(controlText, st);
       }
 
       quoteMode = nextQuoteMode;
@@ -386,10 +425,18 @@ export function formatTextGeneric<State extends FormatTextState, QuoteKind exten
     if (isShebang(rawTrimmed)) {
       out.push(lineForFormatting);
     } else {
+      // Quando a linha abre uma string multilinha, os espaços no fim dela já são texto da string
+      const opensLiteral = entersMultilineQuote && endsInLiteral(raw, nextQuoteMode);
+
+      if (opensLiteral) {
+        literalLines.add(out.length);
+      }
+
       // Aplica regras de espaçamento específicas à linha de código
-      const spaced = applySpacing(lineForFormatting, opts);
+      const spaced = applySpacing(opensLiteral ? raw.trimStart() : lineForFormatting, opts);
       const indentStr = indentUnit.repeat(Math.max(0, st.indent));
       out.push(indentStr + spaced);
+      quoteOpening = { openingIndex: lineIndex, openingIndent: indentStr };
     }
 
     // Aplica indentação após processar a linha atual, considerando o texto de controle e o estado de continuação.
@@ -422,18 +469,21 @@ export function formatTextGeneric<State extends FormatTextState, QuoteKind exten
   // do texto (string realmente aberta ou aspas interpretadas incorretamente). Sem isso, essas
   // linhas seriam descartadas e o formatador apagaria o restante do arquivo.
   if (quoteBuffer.length > 0) {
-    for (const qline of quoteBuffer) {
+    for (const [idx, qline] of quoteBuffer.entries()) {
+      if (quoteLiteral.has(idx)) {
+        literalLines.add(out.length);
+      }
+
       out.push(qline);
     }
 
     quoteBuffer = [];
-    quoteVerbatim = new Set<number>();
   }
 
   // Aplica as transformações finais de formatação
   let lines = out;
-  lines = trimTrailingWhitespace(lines, opts.trimTrailingWhitespace);
-  lines = reduceBlankLines(lines, opts.maxConsecutiveBlankLines);
+  lines = trimTrailingWhitespace(lines, opts.trimTrailingWhitespace, literalLines);
+  lines = reduceBlankLines(lines, opts.maxConsecutiveBlankLines, literalLines);
   lines = removeLeadingBlankLines(lines, opts.removeLeadingBlankLines);
 
   // Junta as linhas formatadas em um único texto

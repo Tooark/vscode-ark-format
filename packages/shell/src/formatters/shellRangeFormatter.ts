@@ -3,8 +3,8 @@ import { QuoteState, ShellRangeFormatterOptions } from './types';
 import { buildRangeEdits } from '@tooark/ark-format-shared/edits';
 import { normalizeToLf, trimTrailingWhitespace, reduceBlankLines, updateIndentAfterLineWithContinuation } from './utils';
 import { applyShellSpacing, toShellSpacingConfig } from './shellSpacing';
-import { continuesOnNextLine, createInitialState, dedentBeforeLine, getCodeForIndent, indentAfterLine } from './shellIndent';
-import { detectHeredocInCode, getQuoteModeAfterLine } from './shellLex';
+import { createInitialState, dedentBeforeLine, getControlText, indentAfterLine, indentAfterQuotedLine } from './shellIndent';
+import { detectHeredocInCode, getQuoteModeAfterLine, isLiteralQuoteState } from './shellLex';
 
 /**
  * Classe para formatar um intervalo de texto em um documento do Visual Studio Code usando as opções fornecidas.
@@ -37,6 +37,9 @@ export class ShellRangeFormatter {
     const rawLines = textLf.split('\n');
     const indentUnit = this.opts.indentStyle === 'tab' ? '\t' : ' '.repeat(Math.max(0, this.opts.indentSize));
     const out: string[] = [];
+    // Índices (em out) das linhas que terminam dentro de texto literal: os espaços no fim delas e as
+    // linhas em branco fazem parte do texto.
+    const literalLines = new Set<number>();
     let quoteMode: QuoteState = 'code';
 
     // Verifica se a opção de reindentação está desativada.
@@ -56,12 +59,19 @@ export class ShellRangeFormatter {
           if (rawTrimmed === heredocEnd) {
             inHeredoc = false;
             heredocEnd = '';
+          } else {
+            literalLines.add(out.length - 1);
           }
 
           continue;
         }
 
         const nextQuoteMode = getQuoteModeAfterLine(raw, quoteMode);
+        const endsInLiteral = isLiteralQuoteState(nextQuoteMode);
+
+        if (endsInLiteral) {
+          literalLines.add(out.length);
+        }
 
         // Preserva conteúdo literal de strings multilinha sem reprocessamento.
         if (quoteMode !== 'code') {
@@ -89,7 +99,7 @@ export class ShellRangeFormatter {
         }
 
         // Aplica o espaçamento de acordo com as opções fornecidas.
-        const spaced = applyShellSpacing(trimmedRest, toShellSpacingConfig(this.opts));
+        const spaced = applyShellSpacing(endsInLiteral ? rest : trimmedRest, toShellSpacingConfig(this.opts));
 
         out.push(leading + spaced);
 
@@ -104,8 +114,8 @@ export class ShellRangeFormatter {
 
       // Aplica o trim de espaços em branco e a redução de linhas em branco consecutivas, se necessário.
       let lines = out;
-      lines = trimTrailingWhitespace(lines, this.opts.trimTrailingWhitespace);
-      lines = reduceBlankLines(lines, this.opts.maxConsecutiveBlankLines);
+      lines = trimTrailingWhitespace(lines, this.opts.trimTrailingWhitespace, literalLines);
+      lines = reduceBlankLines(lines, this.opts.maxConsecutiveBlankLines, literalLines);
 
       return lines.join('\n');
     }
@@ -114,6 +124,7 @@ export class ShellRangeFormatter {
     const st = createInitialState();
     st.indent = this.opts.baseIndent;
     st.continuationBlocks = [...(this.opts.continuationBlocks ?? [])];
+    st.parenBlocks = structuredClone(this.opts.parenBlocks ?? []);
 
     // Itera sobre cada linha do texto selecionado
     for (const raw of rawLines) {
@@ -129,16 +140,25 @@ export class ShellRangeFormatter {
         if (rawTrimmed === st.heredocEnd) {
           st.inHeredoc = false;
           st.heredocEnd = '';
+        } else {
+          literalLines.add(out.length - 1);
         }
 
         continue;
       }
 
       const nextQuoteMode = getQuoteModeAfterLine(raw, quoteMode);
+      const endsInLiteral = isLiteralQuoteState(nextQuoteMode);
 
-      // Preserva conteúdo literal de strings multilinha sem reprocessamento.
+      if (endsInLiteral) {
+        literalLines.add(out.length);
+      }
+
+      // Preserva conteúdo literal de strings multilinha sem reprocessamento. O código depois da
+      // string, na última linha, ainda conta para a indentação das linhas seguintes.
       if (quoteMode !== 'code') {
         out.push(raw);
+        indentAfterQuotedLine(raw, quoteMode, nextQuoteMode, st);
         quoteMode = nextQuoteMode;
 
         continue;
@@ -146,7 +166,7 @@ export class ShellRangeFormatter {
 
       // Texto de controle da linha: apenas as partes de código (fora de aspas), preservando o
       // sinal de continuação, para que caracteres literais em strings não abram/fechem blocos
-      const controlText = this.controlTextFor(raw, quoteMode);
+      const controlText = getControlText(raw, quoteMode);
 
       // Detecta se há um heredoc na linha atual
       const heredocEnd = detectHeredocInCode(rawTrimmed);
@@ -163,7 +183,7 @@ export class ShellRangeFormatter {
       dedentBeforeLine(controlText, st);
 
       // Aplica o espaçamento de acordo com as opções fornecidas.
-      const spaced = applyShellSpacing(lineForFormatting, toShellSpacingConfig(this.opts));
+      const spaced = applyShellSpacing(endsInLiteral ? raw.trimStart() : lineForFormatting, toShellSpacingConfig(this.opts));
 
       // Aplica a indentação de acordo com o estado atual
       const indentStr = indentUnit.repeat(Math.max(0, st.indent));
@@ -183,29 +203,10 @@ export class ShellRangeFormatter {
 
     // Aplica o trim de espaços em branco e a redução de linhas em branco consecutivas, se necessário.
     let lines = out;
-    lines = trimTrailingWhitespace(lines, this.opts.trimTrailingWhitespace);
-    lines = reduceBlankLines(lines, this.opts.maxConsecutiveBlankLines);
+    lines = trimTrailingWhitespace(lines, this.opts.trimTrailingWhitespace, literalLines);
+    lines = reduceBlankLines(lines, this.opts.maxConsecutiveBlankLines, literalLines);
 
     // Retorna o texto formatado como uma string, unindo as linhas com quebras de linha.
     return lines.join('\n');
-  }
-
-  /**
-   * Função para extrair o texto de controle de uma linha: apenas as partes de código (fora de
-   * aspas), preservando o sinal de continuação quando ele ocorre dentro de string multilinha.
-   * Mesma regra usada pelo formatador de documento (ShellFormatter).
-   * @param raw A linha original.
-   * @param quoteMode O modo de aspas vindo da linha anterior.
-   * @returns O texto de controle da linha, já trimado.
-   */
-  private controlTextFor (raw: string, quoteMode: QuoteState): string {
-    const codeParts = getCodeForIndent(raw, quoteMode).trim();
-
-    // Preserva sinal de continuação no texto de controle mesmo quando ocorre dentro de string multilinha.
-    if (continuesOnNextLine(raw, quoteMode)) {
-      return `${codeParts} \\`;
-    }
-
-    return codeParts;
   }
 }

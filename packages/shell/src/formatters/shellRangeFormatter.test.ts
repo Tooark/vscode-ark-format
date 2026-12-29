@@ -137,6 +137,13 @@ describe('ShellRangeFormatter multiline strings and heredocs', () => {
     expect(lines[3]).toBe('echo next');
   });
 
+  it.each([true, false])('keeps trailing spaces and blank lines of strings and heredocs (reindent: %s)', (reindent) => {
+    const input = "x='a  \n\n  \n\nb  '  \n\n\n\ncat <<EOF  \na  \n\n\n\nEOF  \necho ok  ";
+    const expected = "x='a  \n\n  \n\nb  '\n\ncat <<EOF\na  \n\n\n\nEOF\necho ok";
+
+    expect(formatRange(input, { reindent })).toBe(expected);
+  });
+
   it('does not apply spacing inside multiline strings when reindent is false', () => {
     const input = 'msg="a\ncmd  x\nb"';
     const result = formatRange(input, { reindent: false });
@@ -245,6 +252,29 @@ describe('ShellRangeFormatter: block opened on a continuation line', () => {
 
     formatRange('done\necho after', { reindent: true, baseIndent: 2, continuationBlocks });
     expect(continuationBlocks).toEqual([1]);
+  });
+});
+
+describe('ShellRangeFormatter: block opened by "(" at the end of the line', () => {
+  it('indents a block that is entirely inside the selection', () => {
+    expect(formatRange('x=(\na\n)\necho next', { baseIndent: 1 })).toBe('  x=(\n    a\n  )\n  echo next');
+  });
+
+  it('closes a block opened before the selection without changing the options', () => {
+    const parenBlocks = [{
+      indent: 1, continuation: false, bodyIndent: 0, startsCompound: false, array: true, openCases: [0], caseStack: [], continuationBlocks: []
+    }];
+
+    expect(formatRange('done\n)\necho next', { baseIndent: 2, parenBlocks })).toBe('    done\n  )\n  echo next');
+    expect(parenBlocks).toHaveLength(1);
+    expect(parenBlocks[0].openCases).toEqual([0]);
+  });
+
+  it('reads the code after a multi-line string', () => {
+    const input = "(\nx=$(jq '.a\n.b' f)\necho ok\n)\necho 'a\nb' | while read -r l; do\necho $l\ndone";
+    const expected = "(\n  x=$(jq '.a\n.b' f)\n  echo ok\n)\necho 'a\nb' | while read -r l; do\n  echo $l\ndone";
+
+    expect(formatRange(input)).toBe(expected);
   });
 });
 

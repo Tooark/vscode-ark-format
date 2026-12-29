@@ -39,9 +39,37 @@ export type QuoteKind =
  *   pilha de contextos é serializada de fora para dentro, separada por `>`. Exemplos: `dq>cs1`
  *   (dentro de `"$(`) e `dq>cs1>sq` (dentro de `'...'` em `"$( ...`), onde `csN` é uma
  *   substituição de comando com N parênteses abertos.
+ * - Com um `case` aberto na substituição, a quantidade em cada parêntese vem em seguida: `dq>cs2:1.0`.
+ * - Dentro de crases, uma string ainda aberta é indicada por `bt:sq` ou `bt:dq`.
  * O contexto mais externo é sempre uma string; o formatador só distingue `code` dos demais estados.
  */
-export type QuoteState = QuoteKind | `${Exclude<QuoteKind, 'code'>}>${string}`;
+export type QuoteState = QuoteKind | 'bt:sq' | 'bt:dq' | `${Exclude<QuoteKind, 'code'>}>${string}`;
+
+/**
+ * Interface para um bloco aberto por um `(` no fim da linha: array (`itens=(`), subshell (`(`),
+ * substituição de comando (`x=$(`) ou de processo (`done < <(`). O estado de indentação de fora dos
+ * parênteses fica guardado aqui e volta no `)`, então o que acontece dentro não afeta o que vem depois.
+ * - `indent`: Nível da linha que abriu o bloco, que é também o nível da linha que começa com o `)`.
+ * - `continuation`: Se a linha que abriu o bloco era a continuação de um comando.
+ * - `bodyIndent`: Níveis abertos por palavras antes do `(` na mesma linha (`for ...; do (`), que passam
+ *   a valer depois da linha do `)`.
+ * - `startsCompound`: Se um comando composto começou nessa linha de continuação (`cmd |` seguido de
+ *   `for x in $(`), para o bloco dele ser tratado como em `continuationBlocks`.
+ * - `array`: Se é a lista de um array, em que palavras como `done` e `fi` são apenas itens.
+ * - `openCases`: Pilha com um item por parêntese aberto e ainda não fechado, a começar pelo do próprio
+ *   bloco. Cada item é a quantidade de `case` abertos nele, cujos padrões (`a)`) têm um `)` sem par.
+ * - `caseStack` e `continuationBlocks`: Estado de `case` e de blocos em continuação de fora do bloco.
+ */
+export interface ParenBlock {
+  indent: number;
+  continuation: boolean;
+  bodyIndent: number;
+  startsCompound: boolean;
+  array: boolean;
+  openCases: number[];
+  caseStack: boolean[];
+  continuationBlocks: number[];
+}
 
 /**
  * Interface para representar o estado de indentação durante a formatação de shell. Permite rastrear:
@@ -59,6 +87,9 @@ export type QuoteState = QuoteKind | `${Exclude<QuoteKind, 'code'>}>${string}`;
  *   `select` ou `if` sem o `do`/`then`, que pode vir na linha seguinte.
  * - `continuationAfterOperator`: Se a última linha de continuação terminou em um operador (`|`, `&&`,
  *   `||`), e não só em `\`. Depois de um operador, a primeira palavra da linha seguinte inicia um comando.
+ * - `parenBlocks`: Pilha de blocos abertos por um `(` no fim da linha e ainda não fechados.
+ * - `leadingParens`: Resultado dos `)` do início da linha atual, já tratados antes de ela ser escrita:
+ *   a posição logo após eles e, se fecharam um bloco, os níveis que passam a valer depois da linha.
  */
 export interface IndentState {
   indent: number;
@@ -71,6 +102,8 @@ export interface IndentState {
   continuationBlocks?: number[];
   compoundAwaitingOpener?: boolean;
   continuationAfterOperator?: boolean;
+  parenBlocks?: ParenBlock[];
+  leadingParens?: { end: number; bodyIndent: number | null };
 }
 
 /**
@@ -88,11 +121,14 @@ export interface ShellFormatterOptions extends FormatterOptions {
  * - `baseIndent`: Nível de indentação base calculado a partir do contexto do documento (linhas anteriores à seleção).
  * - `continuationBlocks`: Blocos abertos em linha de continuação antes da seleção e ainda não fechados
  *   (ver `IndentState.continuationBlocks`), para o fechamento deles dentro da seleção encerrar a continuação.
+ * - `parenBlocks`: Blocos abertos por um `(` no fim da linha antes da seleção e ainda não fechados (ver
+ *   `IndentState.parenBlocks`), para o `)` dentro da seleção voltar ao nível da linha que os abriu.
  */
 export interface ShellRangeFormatterOptions extends ShellFormatterOptions {
   reindent: boolean;
   baseIndent: number;
   continuationBlocks?: number[];
+  parenBlocks?: ParenBlock[];
 }
 
 /**

@@ -1,5 +1,14 @@
 import { describe, it, expect } from 'vitest';
-import { continuesOnNextLine, createInitialState, dedentBeforeLine, getCodeForIndent, indentAfterLine, isLineContinuation } from './shellIndent';
+import {
+  continuesOnNextLine,
+  createInitialState,
+  dedentBeforeLine,
+  getCodeForIndent,
+  indentAfterLine,
+  indentAfterQuotedLine,
+  isLineContinuation,
+  trackParensInQuotedLine
+} from './shellIndent';
 
 describe('isLineContinuation', () => {
   it('detects trailing backslash', () => {
@@ -759,6 +768,64 @@ describe('block opened on a continuation line', () => {
   });
 });
 
+describe('block opened by "(" at the end of the line', () => {
+  /** Aplica as duas etapas de cada linha e retorna o nível em que ela é escrita. */
+  function levels (lines: string[], st = createInitialState()): number[] {
+    return lines.map((line) => {
+      dedentBeforeLine(line, st);
+      const { indent } = st;
+
+      indentAfterLine(line, st);
+
+      return indent;
+    });
+  }
+
+  it('keeps the outer state in the block and restores it at the ")"', () => {
+    const st = createInitialState();
+
+    st.continuationBlocks = [1];
+    expect(levels(['case $x in', 'a)', 'y=$('], st)).toEqual([0, 1, 2]);
+    expect(st).toMatchObject({ indent: 3, inCase: false, inCasePatternBody: false, continuationBlocks: [] });
+    expect(st.parenBlocks).toHaveLength(1);
+
+    expect(levels(['foo', ')'], st)).toEqual([3, 2]);
+    expect(st).toMatchObject({ indent: 2, inCase: true, inCasePatternBody: true, continuationBlocks: [1], parenBlocks: [] });
+  });
+
+  it('ignores a ")" without an open block', () => {
+    const st = createInitialState();
+
+    st.indent = 1;
+    expect(levels([')', 'a )', '))'], st)).toEqual([1, 1, 1]);
+    expect(st.indent).toBe(1);
+  });
+
+  it('ignores escaped parentheses', () => {
+    expect(levels(['(', 'find . \\( -name a \\) \\) \\(', ')', 'a'])).toEqual([0, 1, 0, 0]);
+  });
+
+  it('counts the parentheses of a line inside a multi-line string', () => {
+    const st = createInitialState();
+
+    levels(['(', 'x=$(a'], st);
+    trackParensInQuotedLine(') $(b', st);
+    expect(st.parenBlocks?.[0].openCases).toEqual([0, 0]);
+    trackParensInQuotedLine('))', st);
+    expect(st.parenBlocks).toEqual([]);
+    expect(st.indent).toBe(0);
+  });
+
+  it('applies the code after the end of a multi-line string', () => {
+    const st = createInitialState();
+
+    indentAfterQuotedLine("end' | while read x; do", 'sq', 'code', st);
+    expect(st.indent).toBe(1);
+    indentAfterQuotedLine("do' 'do", 'sq', 'sq', st);
+    expect(st.indent).toBe(1);
+  });
+});
+
 describe('getCodeForIndent', () => {
   it.each([
     ['echo "a" | b', 'echo  | b'],
@@ -775,6 +842,16 @@ describe('getCodeForIndent', () => {
     ["  'a' | while read x; do", '"" | while read x; do'],
     ['"$a" && if b; then', '"" && if b; then'],
   ])('marks the string removed before the leading operator in "%s"', (line, expected) => {
+    expect(getCodeForIndent(line)).toBe(expected);
+  });
+
+  it.each([
+    ['"b")', '"" )'],
+    ['x=("a"', 'x=( ""'],
+    ['x=("a (', 'x=( ""'],
+    ['x=( # note', 'x=( '],
+    [')', ')'],
+  ])('marks the string next to a parenthesis at the edge of "%s"', (line, expected) => {
     expect(getCodeForIndent(line)).toBe(expected);
   });
 

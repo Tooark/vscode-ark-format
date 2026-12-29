@@ -4,6 +4,21 @@ All notable changes to the `ark-format-shell` package are documented here.
 
 🌍 **Languages:** ![USA Flag](https://flagcdn.com/w20/us.png) **English (this file)** · [![Brazil Flag](https://flagcdn.com/w20/br.png) Português](https://github.com/Tooark/vscode-ark-format/blob/main/packages/shell/CHANGELOG.pt-BR.md)
 
+## 1.0.18 - 2026-12-29
+
+- Package version bumped from `1.0.17` to `1.0.18`.
+- Fix: a `(` at the end of a line did not open a level, so the content of arrays (`items=(`), subshells (`(`), command substitutions (`x=$(`) and process substitutions (`done < <(`) stayed at the level of the line that opened them. The body now goes one level deeper, and the `)` is aligned with that line.
+- Fix: the text of a multi-line string was reindented, which changed the data: Python code in `python -c '...'` could fail with `IndentationError`, YAML lost its nesting and text with lines in column 0 gained spaces. The text inside `'...'`, `"..."` and `$'...'` is now kept as written.
+- Fix: spaces at the end of lines and repeated blank lines are now kept in the text of multi-line strings and heredocs, in document and selection formatting.
+- Fix: inside `"$(...)"`, the `)` of a `case` pattern (`a)`) or of an expansion such as `${v%)}` was read as the end of the substitution, and the strings after it could be formatted as code.
+- Multi-line `jq` and `awk` programs in single quotes, where indentation has no meaning, still follow the block they are in. A program that starts on the line after the quote goes one level deeper than the command.
+- Code inside a multi-line `"$(...)"` or backticks is still reindented.
+- Selection formatting takes into account a `(` opened before the selection and the code after the end of a multi-line string.
+- No change when the `(` is followed by content on the same line (`items=(a`).
+- Example `samples/example.bash` with an array, a subshell, a process substitution, a multi-line text and an `awk` program.
+- New regression tests in the document and range formatters, in the lexer, in the indentation state and in the context computed for a selection.
+- Details: [notes/shell1.0.18.md](https://raw.githubusercontent.com/Tooark/vscode-ark-format/main/notes/shell1.0.18.md)
+
 ## 1.0.17 - 2026-12-19
 
 - Package version bumped from `1.0.16` to `1.0.17`.

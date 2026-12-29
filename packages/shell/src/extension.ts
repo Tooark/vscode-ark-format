@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { applyEditorConfigOverrides, formatterConfigKeys, getConfig, parseEditorConfig, shellConfigKeys } from './formatters/editorConfigReader';
 import { ShellFormatter } from './formatters/shellFormatter';
-import { createInitialState, dedentBeforeLine, getCodeForIndent, indentAfterLine } from './formatters/shellIndent';
+import { createInitialState, dedentBeforeLine, getCodeForIndent, indentAfterLine, indentAfterQuotedLine } from './formatters/shellIndent';
 import { detectHeredocInCode, getQuoteModeAfterLine, isShebang, isFullLineComment } from './formatters/shellLex';
 import { ShellRangeFormatter } from './formatters/shellRangeFormatter';
 import { runShfmt } from './formatters/shfmtRunner';
@@ -116,7 +116,7 @@ export function activate (context: vscode.ExtensionContext) {
       // Calcula o contexto de indentação (profundidade de blocos) a partir das linhas anteriores à seleção
       const indentContext = reindent && useDocumentContext
         ? computeIndentContext(document, range.start.line)
-        : { baseIndent: 0, continuationBlocks: [] };
+        : { baseIndent: 0, continuationBlocks: [], parenBlocks: [] };
 
       // Cria o formatador de intervalo com as opções construídas, incluindo o contexto de indentação
       const formatter = new ShellRangeFormatter({
@@ -277,12 +277,13 @@ function getUserLevelConfigValue<T> (cfg: vscode.WorkspaceConfiguration, key: st
  * anteriores à seleção.
  * @param document O documento a ser analisado.
  * @param startLine A linha inicial da seleção.
- * @returns O nível de indentação base e os blocos abertos em linha de continuação ainda não fechados.
+ * @returns O nível de indentação base e os blocos ainda não fechados que foram abertos em linha de
+ * continuação ou por um `(` no fim da linha.
  */
 function computeIndentContext (
   document: vscode.TextDocument,
   startLine: number
-): Pick<ShellRangeFormatterOptions, 'baseIndent' | 'continuationBlocks'> {
+): Pick<ShellRangeFormatterOptions, 'baseIndent' | 'continuationBlocks' | 'parenBlocks'> {
   const st = createInitialState();
   let quoteMode: QuoteState = 'code';
 
@@ -305,8 +306,9 @@ function computeIndentContext (
     // Determina o modo de aspas após a linha atual para manter o contexto correto.
     const nextQuoteMode = getQuoteModeAfterLine(raw, quoteMode);
 
-    // Ignora conteúdo interno de strings multilinha para cálculo de contexto.
+    // Ignora conteúdo interno de strings multilinha; só o código fora delas conta para o contexto.
     if (quoteMode !== 'code') {
+      indentAfterQuotedLine(raw, quoteMode, nextQuoteMode, st);
       quoteMode = nextQuoteMode;
 
       continue;
@@ -346,7 +348,8 @@ function computeIndentContext (
   // O nível de indentação base é o nível atual após processar as linhas anteriores
   return {
     baseIndent: Math.max(0, st.indent),
-    continuationBlocks: [...(st.continuationBlocks ?? [])]
+    continuationBlocks: [...(st.continuationBlocks ?? [])],
+    parenBlocks: st.parenBlocks ?? []
   };
 }
 

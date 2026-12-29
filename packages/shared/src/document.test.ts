@@ -106,6 +106,16 @@ describe('updateIndentAfterLineWithContinuation', () => {
   });
 });
 
+describe('linhas de texto literal', () => {
+  it('trimTrailingWhitespace mantém os espaços das linhas indicadas', () => {
+    expect(trimTrailingWhitespace(['a  ', 'b  '], true, new Set([1]))).toEqual(['a', 'b  ']);
+  });
+
+  it('reduceBlankLines mantém as linhas em branco indicadas e volta a contar depois delas', () => {
+    expect(reduceBlankLines(['', '', ' ', '', '', 'a'], 1, new Set([2]))).toEqual(['', ' ', '', 'a']);
+  });
+});
+
 describe('formatTextGeneric', () => {
   const defaultOpts: FormatterOptions = {
     indentSize: 2,
@@ -296,6 +306,33 @@ describe('formatTextGeneric', () => {
     });
 
     expect(result).toBe('x="open\n  line2\nline3\n');
+  });
+
+  it('uses the lines returned by reindentQuotedBlock and falls back to the default rule', () => {
+    const blocks: unknown[] = [];
+    const run = (reindent: boolean) => formatTextGeneric<FormatTextState, string, FormatterOptions>({
+      originalText: 'x="a  \n   b  \n\n\n c"\n',
+      opts: defaultOpts,
+      createInitialState: createState,
+      dedentBeforeLine: () => { },
+      indentAfterLine: () => { },
+      isShebang: () => false,
+      detectHeredocInCode: () => null,
+      getCodePartsOnly: (line, mode) => (mode === 'code' ? line : ''),
+      getQuoteModeAfterLine: (line, mode) => (line.includes('"') ? (mode === 'code' ? 'double' : 'code') : mode),
+      applySpacing: (line) => line,
+      isVerbatimQuoteLine: () => true,
+      preserveLiteralWhitespace: true,
+      reindentQuotedBlock: (block) => {
+        blocks.push(block);
+
+        return reindent ? block.lines.map((line) => `>${line}`) : null;
+      }
+    });
+
+    expect(run(true)).toBe('x="a  \n>   b  \n>\n>\n> c"\n');
+    expect(run(false)).toBe('x="a  \n   b  \n\n\n c"\n');
+    expect(blocks[0]).toMatchObject({ openingIndex: 0, openingIndent: '', quoteModes: ['double', 'double', 'double', 'double'] });
   });
 
   it('keeps verbatim lines of a multiline quote unchanged and out of the block indentation', () => {

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { isShebang, isFullLineComment, splitByQuotesPreserve, detectHeredocInCode, findCommentStartInLine, getCodePartsOnly, getQuoteModeAfterLine, isNestedHeredocLine } from './shellLex';
+import { isShebang, isFullLineComment, splitByQuotesPreserve, detectHeredocInCode, findCommentStartInLine, getCodePartsOnly, getQuoteModeAfterLine, isLiteralQuoteState, splitOpenCommand } from './shellLex';
 
 describe('isShebang', () => {
   it('detects shebang lines', () => {
@@ -417,18 +417,45 @@ describe('quotes nested in command substitution inside double quotes', () => {
     expect(getQuoteModeAfterLine(')"', mode)).toBe('code');
   });
 
-  it('isNestedHeredocLine is true only for lines inside a heredoc declared in the substitution', () => {
-    expect(isNestedHeredocLine('code')).toBe(false);
-    expect(isNestedHeredocLine('dq')).toBe(false);
+  it.each(['sq', 'dq', 'ansi', 'bt:sq', 'bt:dq', 'dq>cs1>sq', 'dq>cs1>dq', 'dq>cs1>bt:sq'] as const)('isLiteralQuoteState is true for "%s"', (state) => {
+    expect(isLiteralQuoteState(state)).toBe(true);
+  });
+
+  it.each(['code', 'bt', 'dq>cs1', 'dq>ar2', 'dq>cs1>bt'] as const)('isLiteralQuoteState is false for "%s"', (state) => {
+    expect(isLiteralQuoteState(state)).toBe(false);
+  });
+
+  it('does not read a case pattern as the end of the substitution', () => {
+    expect(getQuoteModeAfterLine('x="$(case $1 in')).toBe('dq>cs1:1');
+    expect(getQuoteModeAfterLine('a) (b', 'dq>cs1:1')).toBe('dq>cs2:1.0');
+    expect(getQuoteModeAfterLine('c) ;; (d) ;;', 'dq>cs2:1.0')).toBe('dq>cs1:1');
+    expect(getQuoteModeAfterLine("'e' | f) ;; esac", 'dq>cs1:1')).toBe('dq>cs1');
+    expect(getQuoteModeAfterLine('case "$1"', 'dq>cs1')).toBe('dq>cs1:1');
+    expect(getQuoteModeAfterLine('x="$(case $1 in a) echo "1" ;; esac)"')).toBe('code');
+    expect(getQuoteModeAfterLine('echo case in; esac', 'dq>cs1')).toBe('dq>cs1');
+    expect(getQuoteModeAfterLine('echo ${v%)} ${v//(/x}', 'dq>cs1')).toBe('dq>cs1');
+  });
+
+  it('tracks the string opened inside backticks', () => {
+    expect(getQuoteModeAfterLine("x=`echo 'a")).toBe('bt:sq');
+    expect(getQuoteModeAfterLine('b" c', 'bt:sq')).toBe('bt:sq');
+    expect(getQuoteModeAfterLine('b\' "c', 'bt:sq')).toBe('bt:dq');
+    expect(getQuoteModeAfterLine('b\\" "', 'bt:dq')).toBe('bt');
+    // A crase encerra a substituição mesmo com uma string aberta dentro dela
+    expect(getQuoteModeAfterLine('b`', 'bt:sq')).toBe('code');
+  });
+
+  it('isLiteralQuoteState is true for lines inside a heredoc declared in the substitution', () => {
+    expect(isLiteralQuoteState('code')).toBe(false);
 
     const open = getQuoteModeAfterLine('x="$(cat <<EOF');
-    expect(isNestedHeredocLine(open)).toBe(true);
+    expect(isLiteralQuoteState(open)).toBe(true);
 
     const body = getQuoteModeAfterLine('body', open);
-    expect(isNestedHeredocLine(body)).toBe(true);
+    expect(isLiteralQuoteState(body)).toBe(true);
 
     const afterDelimiter = getQuoteModeAfterLine('EOF', body);
-    expect(isNestedHeredocLine(afterDelimiter)).toBe(false);
+    expect(isLiteralQuoteState(afterDelimiter)).toBe(false);
     expect(afterDelimiter).not.toBe('code');
   });
 
@@ -447,9 +474,9 @@ describe('quotes nested in command substitution inside double quotes', () => {
     // Delimitador sem aspas é a palavra inteira (ex.: END-MSG, não só END).
     mode = getQuoteModeAfterLine('x="$(cat <<END-MSG');
     mode = getQuoteModeAfterLine("it's fine", mode);
-    expect(isNestedHeredocLine(mode)).toBe(true);
+    expect(isLiteralQuoteState(mode)).toBe(true);
     mode = getQuoteModeAfterLine('END', mode);
-    expect(isNestedHeredocLine(mode)).toBe(true);
+    expect(isLiteralQuoteState(mode)).toBe(true);
     mode = getQuoteModeAfterLine('END-MSG', mode);
     expect(getQuoteModeAfterLine(')"', mode)).toBe('code');
 
@@ -503,5 +530,22 @@ describe('escaped quotes outside of quotes', () => {
   it('keeps a trailing backslash (line continuation) as code', () => {
     expect(getQuoteModeAfterLine('echo a \\')).toBe('code');
     expect(getCodePartsOnly('echo a \\')).toBe('echo a \\');
+  });
+});
+
+describe('splitOpenCommand', () => {
+  it.each([
+    ["jq -n '.a", ['jq', '-n'], "'.a"],
+    ['a "b c" \\\' \'d', ['a', '"b c"', "\\'"], "'d"],
+    ["a; b && c | d 'e", ['d'], "'e"],
+    ['x="$(jq --arg a "$b" \'.c |', ['jq', '--arg', 'a', '"$b"'], "'.c |"],
+    ["jq --arg a $(date +%s) 'b", ['jq', '--arg', 'a', '$()'], "'b"],
+    ["a) jq 'b", ['jq'], "'b"],
+  ])('returns the words before the open string in "%s"', (input, words, openWord) => {
+    expect(splitOpenCommand(input)).toEqual({ words, openWord });
+  });
+
+  it.each(['jq .a', "jq '.a' f", "jq < f 'a"])('returns null for "%s"', (input) => {
+    expect(splitOpenCommand(input)).toBeNull();
   });
 });

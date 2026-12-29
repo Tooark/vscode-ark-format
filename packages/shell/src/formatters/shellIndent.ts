@@ -1,6 +1,15 @@
 import { hasContinuationLine } from '@tooark/ark-format-shared/indent';
-import { findCommentStartInLine, getCodePartsOnly, isFullLineComment, isShebang } from './shellLex';
-import { IndentState, QuoteState } from './types';
+import {
+  caseWordAt,
+  findCommentStartInLine,
+  getCodePartsOnly,
+  getQuoteModeAfterLine,
+  isFullLineComment,
+  isShebang,
+  parameterExpansionLength
+} from './shellLex';
+import { IndentState, ParenBlock, QuoteState } from './types';
+import { updateIndentAfterLineWithContinuation } from './utils';
 
 // Limites de palavra shell. Uma palavra só termina em espaço ou metacaractere (`;&|()<>`), e não em
 // `-`, `=`, `.` etc. como o `\b` de regex: `end-of-line`, `end=5` e `done-task` são palavras comuns,
@@ -38,6 +47,7 @@ const SWITCH_START_RE = new RegExp(`^switch${WORD_END}`);
 const FOREACH_START_RE = new RegExp(`^foreach${WORD_END}`);
 const WHILE_START_RE = new RegExp(`^while${WORD_END}`);
 const DO_ONLY_LINE_RE = new RegExp(`^do${END_AFTER_WORD}`);
+const DO_PAREN_LINE_RE = /^do\s*\($/;
 const DO_WORD_RE = new RegExp(`${WORD_START}do${WORD_END}`);
 const DONE_WORD_RE = new RegExp(`${WORD_START}done${WORD_END}`);
 const BREAKSW_START_RE = new RegExp(`^breaksw${WORD_END}`);
@@ -53,9 +63,14 @@ const GROUP_START_LINE_RE = new RegExp(`^\\{${END_AFTER_WORD}`);
 // Operador no início da linha (`| while ...` após `cmd \`) e no fim dela, com `\` opcional (`cmd | \`).
 const LEADING_OPERATOR_PREFIX_RE = /^(?:\|\||&&|\|&?)\s*/;
 const TRAILING_OPERATOR_RE = /(?:\||&&)(?:\s*\\)*\s*$/;
-const LEADING_OPERATOR_RE = /^\s*[|&]/;
-// Marcador que ocupa o lugar de uma string removida do início da linha (ver getCodeForIndent).
-const LEADING_STRING_MARK = '""';
+const LEADING_OPERATOR_RE = /^\s*[|&)]/;
+// Marcador que ocupa o lugar de uma string removida do início ou do fim da linha (ver getCodeForIndent).
+const STRING_MARK = '""';
+// Blocos abertos por `(`: atribuição de array (`itens=(`, `itens+=(`, `[a]=(`) e `{` antes do `(`.
+const ARRAY_OPEN_RE = /[\w\]+]=\($/;
+const BRACE_BEFORE_PAREN_RE = /(?:^|\s)\{\s*\($/;
+const THEN_START_RE = new RegExp(`^then${WORD_END}`);
+const CLOSING_BRACE_WORD_RE = new RegExp(`${WORD_START}\\}${WORD_END}`);
 const CASE_STACK_BY_STATE = new WeakMap<IndentState, boolean[]>();
 
 /**
@@ -149,7 +164,8 @@ function closesIfBodyInlineOnCurrentLine (trimmed: string): boolean {
   const beforeInlineClose = withoutInlineComment.slice(0, inlineCloseMatch.index);
 
   // if/elif completo em uma única linha (abre e fecha na mesma linha) não deve alterar a indentação da próxima linha.
-  if (IF_START_RE.test(beforeInlineClose) && THEN_WORD_RE.test(beforeInlineClose)) {
+  // O mesmo vale quando o `if` abriu um `(` em uma linha anterior: `); then b; fi`.
+  if ((IF_START_RE.test(beforeInlineClose) || beforeInlineClose.startsWith(')')) && THEN_WORD_RE.test(beforeInlineClose)) {
     return false;
   }
 
@@ -241,6 +257,182 @@ function resumeContinuationAfterBlock (st: IndentState): boolean {
 }
 
 /**
+ * Função para obter os níveis que a linha abre antes do `(` do fim dela e que não são fechados nela,
+ * como em `for d in *; do (`. As regras de bloco só reconhecem essas palavras no fim da linha.
+ * @param trimmed A linha de código já trimada, terminada em `(`.
+ * @returns A quantidade de níveis, negativa se a linha fecha mais blocos do que abre.
+ */
+function bodyIndentBeforeParen (trimmed: string): number {
+  const doMatch = DO_WORD_RE.exec(trimmed);
+  const opensLoop = doMatch !== null && !DONE_WORD_RE.test(trimmed.slice(doMatch.index + doMatch[0].length));
+  const opensIf = opensIfBodyOnNextLine(trimmed) || opensElseBodyOnNextLine(trimmed) || THEN_START_RE.test(trimmed);
+  const opens = opensLoop || opensIf || BRACE_BEFORE_PAREN_RE.test(trimmed);
+
+  return Number(opens) - Number(closesIfBodyInlineOnCurrentLine(trimmed));
+}
+
+/**
+ * Função para abrir um bloco no `(` do fim da linha. O corpo fica um nível à direita da linha, e o
+ * estado de fora é guardado para voltar no `)`.
+ * @param trimmed A linha de código já trimada, terminada em `(`.
+ * @param st O estado atual de indentação, ainda com o nível em que a linha foi escrita.
+ */
+function openParenBlock (trimmed: string, st: IndentState): void {
+  (st.parenBlocks ??= []).push({
+    indent: st.indent,
+    continuation: st.continuation,
+    bodyIndent: bodyIndentBeforeParen(trimmed),
+    startsCompound: st.continuation && startsCompoundCommand(trimmed, st),
+    array: ARRAY_OPEN_RE.test(trimmed),
+    openCases: [0],
+    caseStack: getCaseStack(st),
+    continuationBlocks: st.continuationBlocks ?? []
+  });
+
+  CASE_STACK_BY_STATE.set(st, []);
+  syncCaseFlagsFromStack(st, []);
+  st.continuationBlocks = [];
+  st.compoundAwaitingOpener = false;
+  st.continuation = false;
+  st.indent += 1;
+}
+
+/**
+ * Função para tratar um `)`. Se for o par do `(` que abriu o bloco mais interno, fecha o bloco e
+ * devolve o estado de fora dele.
+ * @param st O estado atual de indentação.
+ * @returns Os níveis que passam a valer depois da linha se o `)` fechou um bloco, ou `null` se ele é o
+ * par de outro parêntese, o fim de um padrão de `case` ou não tem bloco aberto.
+ */
+function closeParen (st: IndentState): number | null {
+  const block = st.parenBlocks?.[st.parenBlocks.length - 1];
+
+  // Fora de um bloco, ou no padrão de um `case` (`a)`), o `)` não fecha nada
+  if (!block || block.openCases[block.openCases.length - 1] > 0) {
+    return null;
+  }
+
+  block.openCases.pop();
+
+  // Ainda há parênteses do bloco abertos: este `)` era o par de um `(` do meio de uma linha
+  if (block.openCases.length > 0) {
+    return null;
+  }
+
+  st.parenBlocks?.pop();
+  CASE_STACK_BY_STATE.set(st, block.caseStack);
+  syncCaseFlagsFromStack(st, block.caseStack);
+  st.continuationBlocks = block.continuationBlocks;
+  st.compoundAwaitingOpener = block.startsCompound;
+  st.whileAwaitingDo = false;
+  st.continuation = block.continuation;
+  st.indent = block.indent;
+
+  return block.bodyIndent;
+}
+
+/**
+ * Função para percorrer os parênteses de uma linha, fechando os blocos cujo `)` está nela e contando
+ * os que são abertos e fechados no meio do texto.
+ * @param text O texto de controle da linha, sem as strings.
+ * @param start A posição inicial, depois dos `)` já tratados em dedentBeforeLine.
+ * @param st O estado atual de indentação.
+ * @returns `bodyIndent`: os níveis que passam a valer depois da linha, ou `null` se ela não fechou
+ * bloco; `opens`: se a linha termina em um `(`, que abre um bloco.
+ */
+function scanParens (text: string, start: number, st: IndentState): { bodyIndent: number | null; opens: boolean } {
+  let bodyIndent: number | null = null;
+
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+
+    // Caractere escapado (`\(` e `\)` do find) não é parêntese de código
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
+
+    // Os parênteses de uma expansão de parâmetro (`${v%)}`) são texto
+    const expansion = parameterExpansionLength(text, i);
+
+    if (expansion > 0) {
+      i += expansion - 1;
+      continue;
+    }
+
+    if (ch === ')') {
+      bodyIndent = closeParen(st) ?? bodyIndent;
+      continue;
+    }
+
+    if (ch === '(' && i === text.length - 1) {
+      return { bodyIndent, opens: true };
+    }
+
+    const block = st.parenBlocks?.[st.parenBlocks.length - 1];
+
+    if (block) {
+      trackParenOrCase(text, i, block);
+    }
+  }
+
+  return { bodyIndent, opens: false };
+}
+
+/**
+ * Função para registrar, no bloco mais interno, um `(` do meio da linha ou uma palavra `case`/`esac`.
+ * @param text O texto de controle da linha, sem as strings.
+ * @param i A posição atual.
+ * @param block O bloco mais interno.
+ */
+function trackParenOrCase (text: string, i: number, block: ParenBlock): void {
+  const { openCases } = block;
+  const last = openCases.length - 1;
+
+  if (text[i] === '(') {
+    openCases.push(0);
+
+    return;
+  }
+
+  // Na lista de um array não há comandos: `case` e `esac` são itens
+  if (block.array && last === 0) {
+    return;
+  }
+
+  openCases[last] = Math.max(0, openCases[last] + caseWordAt(text, i));
+}
+
+/**
+ * Função para fechar os blocos cujos `)` estão no início da linha, antes de ela ser escrita.
+ * @param trimmed A linha de código já trimada (sem espaços em branco no início e no fim).
+ * @param st O estado atual de indentação.
+ * @returns `true` se a linha fechou um bloco e já está no nível da linha que o abriu.
+ */
+function closeLeadingParens (trimmed: string, st: IndentState): boolean {
+  const leading = /^\)[)\s]*/.exec(trimmed);
+
+  if (!leading) {
+    return false;
+  }
+
+  const { bodyIndent } = scanParens(leading[0], 0, st);
+
+  st.leadingParens = { end: leading[0].length, bodyIndent };
+
+  return bodyIndent !== null;
+}
+
+/**
+ * Função para verificar se a linha é um item da lista de um array, e não um comando.
+ * @param st O estado atual de indentação.
+ * @returns `true` se o bloco mais interno for a lista de um array.
+ */
+function isInArrayList (st: IndentState): boolean {
+  return Boolean(st.parenBlocks?.[st.parenBlocks.length - 1]?.array);
+}
+
+/**
  * Função para criar o estado inicial de indentação.
  * @returns O estado inicial de indentação.
  */
@@ -281,21 +473,55 @@ export function continuesOnNextLine (raw: string, quoteMode: QuoteState = 'code'
 /**
  * Função para obter as partes de código de uma linha (fora de aspas) usadas nas decisões de indentação.
  * Como as strings são removidas, `"texto" || {` ficaria igual a uma linha que começa com o operador
- * (`|| {`, `| while read x; do`). Nesse caso um marcador ocupa o lugar da string, para o operador não
- * ser lido como o início da linha.
+ * (`|| {`, `| while read x; do`), `"b")` igual a uma que começa com `)`, e `x=("a"` igual a uma que
+ * termina em `(`. Nesses casos um marcador ocupa o lugar da string.
  * @param raw A linha original (sem trim).
  * @param quoteMode O estado de aspas vindo da linha anterior.
- * @returns As partes de código da linha, com o marcador quando uma string antecede o operador inicial.
+ * @returns As partes de código da linha, com o marcador quando havia uma string antes do operador ou do
+ * `)` inicial, ou depois do `(` final.
  */
 export function getCodeForIndent (raw: string, quoteMode: QuoteState = 'code'): string {
-  const code = getCodePartsOnly(raw, quoteMode);
+  let code = getCodePartsOnly(raw, quoteMode);
 
   // A linha só começa com o operador quando ele é o primeiro caractere do texto original, em código normal
   if (LEADING_OPERATOR_RE.test(code) && !(quoteMode === 'code' && LEADING_OPERATOR_RE.test(raw))) {
-    return `${LEADING_STRING_MARK} ${code.trimStart()}`;
+    code = `${STRING_MARK} ${code.trimStart()}`;
+  }
+
+  // A linha só termina em `(` quando ele é o último caractere do código original, sem string depois
+  if (code.trimEnd().endsWith('(') && !endsWithOpenParen(raw, quoteMode)) {
+    code = `${code.trimEnd()} ${STRING_MARK}`;
   }
 
   return code;
+}
+
+/**
+ * Função para verificar se o último caractere de código da linha original é um `(`, desconsiderando
+ * espaços e comentário.
+ * @param raw A linha original (sem trim).
+ * @param quoteMode O estado de aspas vindo da linha anterior.
+ * @returns `true` se a linha terminar em `(` fora de qualquer string.
+ */
+function endsWithOpenParen (raw: string, quoteMode: QuoteState): boolean {
+  const commentStart = findCommentStartInLine(raw, quoteMode);
+  const code = commentStart === -1 ? raw : raw.slice(0, commentStart);
+
+  return code.trimEnd().endsWith('(') && getQuoteModeAfterLine(raw, quoteMode) === 'code';
+}
+
+/**
+ * Função para obter o texto de controle de uma linha: as partes de código usadas nas decisões de
+ * indentação, com o sinal de continuação mantido mesmo quando ele ocorre dentro de uma string
+ * multilinha. Isso permite aplicar o recuo correto em comandos quebrados dentro de "$(...)".
+ * @param raw A linha original (sem trim).
+ * @param quoteMode O estado de aspas vindo da linha anterior.
+ * @returns O texto de controle da linha, já trimado.
+ */
+export function getControlText (raw: string, quoteMode: QuoteState): string {
+  const code = getCodeForIndent(raw, quoteMode).trim();
+
+  return continuesOnNextLine(raw, quoteMode) ? `${code} \\`.trim() : code;
 }
 
 /**
@@ -308,6 +534,8 @@ export function getCodeForIndent (raw: string, quoteMode: QuoteState = 'code'): 
 export function dedentBeforeLine (trimmed: string, st: IndentState): void {
   const caseStack = getCaseStack(st);
 
+  st.leadingParens = undefined;
+
   // Shebang e linhas vazias não afetam a indentação
   if (isShebang(trimmed) || trimmed === '') {
     return;
@@ -318,12 +546,18 @@ export function dedentBeforeLine (trimmed: string, st: IndentState): void {
     return;
   }
 
+  // O `)` que fecha um bloco fica no nível da linha que o abriu. Na lista de um array, as demais
+  // linhas são itens: palavras como `done` e `fi` não fecham blocos.
+  if (closeLeadingParens(trimmed, st) || isInArrayList(st)) {
+    return;
+  }
+
   // Primeira linha de código após um `while` sem `do`: se for o `do` (estilo Bash, com o `do` na
   // linha seguinte), ele fica no nível do `while` e abre o corpo; o nível dado pelo `while` é desfeito.
   if (st.whileAwaitingDo) {
     st.whileAwaitingDo = false;
 
-    if (DO_ONLY_LINE_RE.test(trimmed)) {
+    if (DO_ONLY_LINE_RE.test(trimmed) || DO_PAREN_LINE_RE.test(trimmed)) {
       st.indent = Math.max(0, st.indent - 1);
 
       return;
@@ -413,10 +647,15 @@ export function dedentBeforeLine (trimmed: string, st: IndentState): void {
  * Quando a linha é a última de um comando continuado e um comando composto começa nela e fica
  * aberto (`cmd |` seguido de `while ...; do`), o nível da continuação é mantido até o fechamento
  * do bloco, para o corpo ficar um nível à direita da linha que o abriu e o fechamento alinhado a ela.
+ * Um `(` no fim da linha também abre um bloco, fechado pelo `)` correspondente (ver `ParenBlock`).
  * @param trimmed A linha de código já trimada (sem espaços em branco no início e no fim).
  * @param st O estado atual de indentação.
  */
 export function indentAfterLine (trimmed: string, st: IndentState): void {
+  const leadingParens = st.leadingParens;
+
+  st.leadingParens = undefined;
+
   // Shebang e linhas vazias não afetam a indentação
   if (isShebang(trimmed) || trimmed === '') {
     return;
@@ -424,6 +663,20 @@ export function indentAfterLine (trimmed: string, st: IndentState): void {
 
   // Comentários de linha inteira não afetam a indentação
   if (isFullLineComment(trimmed)) {
+    return;
+  }
+
+  const parens = scanParens(trimmed, leadingParens?.end ?? 0, st);
+  const bodyIndent = parens.bodyIndent ?? leadingParens?.bodyIndent ?? null;
+  const closedParenBlock = bodyIndent !== null;
+
+  if (closedParenBlock) {
+    applyBodyIndent(trimmed, bodyIndent, st);
+  }
+
+  if (parens.opens) {
+    openParenBlock(trimmed, st);
+
     return;
   }
 
@@ -452,9 +705,14 @@ export function indentAfterLine (trimmed: string, st: IndentState): void {
     st.continuation = false;
   }
 
+  // Itens de um array não abrem nem fecham blocos
+  if (isInArrayList(st)) {
+    return;
+  }
+
   const indentBeforeBlocks = st.indent;
 
-  applyBlockRulesAfterLine(trimmed, st);
+  applyBlockRulesAfterLine(trimmed, st, closedParenBlock);
 
   // As regras abaixo só valem para a última linha de um comando continuado
   if (!endsContinuation) {
@@ -480,12 +738,62 @@ export function indentAfterLine (trimmed: string, st: IndentState): void {
 }
 
 /**
+ * Função para aplicar, depois da linha que fecha um bloco de parênteses, os níveis abertos antes do
+ * `(` (`for ...; do (`). O `fi` na mesma linha do `)` é tratado pelas regras de bloco; o `done` e o
+ * `}`, aqui: em `); done`, o laço termina na própria linha.
+ * @param trimmed A linha de código já trimada (sem espaços em branco no início e no fim).
+ * @param bodyIndent Os níveis guardados na abertura do bloco.
+ * @param st O estado atual de indentação.
+ */
+function applyBodyIndent (trimmed: string, bodyIndent: number, st: IndentState): void {
+  if (bodyIndent > 0 && (DONE_WORD_RE.test(trimmed) || CLOSING_BRACE_WORD_RE.test(trimmed))) {
+    return;
+  }
+
+  st.indent = Math.max(0, st.indent + bodyIndent);
+}
+
+/**
+ * Função para atualizar o estado de indentação depois de uma linha que começa dentro de uma string
+ * multilinha e que, por isso, não passa pelas regras normais. Quando a string termina na linha, o
+ * código depois dela é tratado como o de qualquer outra; senão, só os parênteses são contados.
+ * @param raw A linha original (sem trim).
+ * @param quoteMode O estado de aspas vindo da linha anterior.
+ * @param nextQuoteMode O estado de aspas depois da linha.
+ * @param st O estado atual de indentação.
+ */
+export function indentAfterQuotedLine (raw: string, quoteMode: QuoteState, nextQuoteMode: QuoteState, st: IndentState): void {
+  const controlText = getControlText(raw, quoteMode);
+
+  if (nextQuoteMode === 'code') {
+    updateIndentAfterLineWithContinuation(controlText, st, indentAfterLine);
+  } else {
+    trackParensInQuotedLine(controlText, st);
+  }
+}
+
+/**
+ * Função para contar os parênteses de uma linha que começa e termina dentro de uma string multilinha,
+ * mas tem código no meio (`fim' $(cmd 'início`). Sem isso, o `)` do bloco seria pareado com outro `(`.
+ * @param controlText O texto de controle da linha.
+ * @param st O estado atual de indentação.
+ */
+export function trackParensInQuotedLine (controlText: string, st: IndentState): void {
+  const { bodyIndent } = scanParens(controlText, 0, st);
+
+  if (bodyIndent !== null) {
+    applyBodyIndent(controlText, bodyIndent, st);
+  }
+}
+
+/**
  * Função para aplicar as regras de abertura e fechamento de blocos após processar uma linha de código
  * que não continua na linha seguinte.
  * @param trimmed A linha de código já trimada (sem espaços em branco no início e no fim).
  * @param st O estado atual de indentação.
+ * @param closedParenBlock Se um `)` da linha fechou um bloco: ele não é o fim de um padrão de `case`.
  */
-function applyBlockRulesAfterLine (trimmed: string, st: IndentState): void {
+function applyBlockRulesAfterLine (trimmed: string, st: IndentState, closedParenBlock: boolean): void {
   const caseStack = getCaseStack(st);
 
   // Verifica se a linha fecha um bloco de corpo de `if` ou `elif` que foi aberto na mesma linha
@@ -560,7 +868,10 @@ function applyBlockRulesAfterLine (trimmed: string, st: IndentState): void {
   }
 
   // Padrões de case
-  if (caseStack.length > 0 && !caseStack[caseStack.length - 1] && CASE_PATTERN_LINE_RE.test(trimmed) && !/^(;;?&?|;;&)/.test(trimmed)) {
+  if (
+    caseStack.length > 0 && !caseStack[caseStack.length - 1] && !closedParenBlock
+    && CASE_PATTERN_LINE_RE.test(trimmed) && !/^(;;?&?|;;&)/.test(trimmed)
+  ) {
     st.indent += 1;
     caseStack[caseStack.length - 1] = true;
     syncCaseFlagsFromStack(st, caseStack);
