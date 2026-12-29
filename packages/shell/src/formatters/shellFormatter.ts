@@ -1,7 +1,7 @@
 import type * as vscode from 'vscode';
 import { QuoteState, ShellFormatterOptions } from './types';
 import { applyShellSpacing, toShellSpacingConfig } from './shellSpacing';
-import { continuesOnNextLine, createInitialState, dedentBeforeLine, getCodeForIndent, indentAfterLine } from './shellIndent';
+import { createInitialState, dedentBeforeLine, getControlText, indentAfterLine, trackParensInQuotedLine } from './shellIndent';
 import { buildFullDocumentEdits } from '@tooark/ark-format-shared/edits';
 import { isShebang } from '@tooark/ark-format-shared/lex';
 import { detectHeredocInCode, getQuoteModeAfterLine, isNestedHeredocLine } from './shellLex';
@@ -41,18 +41,9 @@ export class ShellFormatter {
       indentAfterLine,
       isShebang,
       detectHeredocInCode,
-      getCodePartsOnly: (line: string, initialMode) => {
-        const codeParts = getCodeForIndent(line, initialMode);
-
-        // Preserva sinal de continuação no texto de controle mesmo quando ocorre dentro de string multilinha.
-        // Isso permite aplicar recuo correto em comandos quebrados dentro de "$(...)" entre aspas.
-        if (continuesOnNextLine(line, initialMode)) {
-          return `${codeParts} \\`;
-        }
-
-        return codeParts;
-      },
+      getCodePartsOnly: getControlText,
       getQuoteModeAfterLine,
+      trackQuotedLine: trackParensInQuotedLine,
       applySpacing: (line: string, opts: ShellFormatterOptions) => applyShellSpacing(line, toShellSpacingConfig(opts)),
       // Corpo e delimitador de heredoc dentro de "$(...)" multilinha são preservados sem reindentação.
       isVerbatimQuoteLine: (_line: string, quoteMode: QuoteState) => isNestedHeredocLine(quoteMode)

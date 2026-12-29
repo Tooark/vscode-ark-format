@@ -199,7 +199,8 @@ export function formatTextGeneric<State extends FormatTextState, QuoteKind exten
     isBlockCommentEnd,
     isBlockCommentKeyword,
     formatBlockComments,
-    isVerbatimQuoteLine
+    isVerbatimQuoteLine,
+    trackQuotedLine
   } = params;
 
   // Normaliza os finais de linha do texto original para LF e divide o texto em linhas.
@@ -347,6 +348,9 @@ export function formatTextGeneric<State extends FormatTextState, QuoteKind exten
         quoteVerbatim = new Set<number>();
         updateIndentAfterLineWithContinuation(controlText, st, indentAfterLine);
         quoteIndentOffset = 0;
+      } else {
+        // A linha termina dentro de uma string, mas pode ter código no meio (ex.: parênteses).
+        trackQuotedLine?.(controlText, st);
       }
 
       quoteMode = nextQuoteMode;

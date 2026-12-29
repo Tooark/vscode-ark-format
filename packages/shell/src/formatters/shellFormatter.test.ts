@@ -1636,6 +1636,202 @@ describe('ShellFormatter: block opened on a continuation line', () => {
   });
 });
 
+describe('ShellFormatter: block opened by "(" at the end of the line', () => {
+  /** Confere que o texto é um ponto fixo e que é reconstruído a partir da entrada sem indentação. */
+  function expectIndented (expected: string[]): void {
+    const text = [...expected, ''].join('\n');
+    const flattened = [...expected.map((line) => line.trimStart()), ''].join('\n');
+
+    expect(format(text)).toBe(text);
+    expect(format(flattened)).toBe(text);
+  }
+
+  it('indents the items of an array (reported snippet)', () => {
+    expectIndented([
+      'declare -A COLORS=(',
+      '  [red]=ff0000 [green]=00ff00 [blue]=0000ff',
+      ')',
+      'items+=( # note',
+      '  # comment',
+      '  "a b"',
+      '  c',
+      ')',
+      'echo end',
+    ]);
+  });
+
+  it('indents a process substitution after "done" (reported snippet)', () => {
+    expectIndented([
+      'check() {',
+      '  while IFS= read -r file; do',
+      '    while IFS= read -r line; do',
+      '      echo "$line"',
+      '    done < <(',
+      '      if [[ "$file" == *.json ]]; then',
+      '        jq -r .name "$file"',
+      '      else',
+      '        cat "$file"',
+      '      fi | sort -u',
+      '    )',
+      '  done < <(cd "$SRC" && find . -type f \\( -name a -o -name b \\))',
+      '}',
+      'echo end',
+    ]);
+  });
+
+  it('indents a subshell with a redirection after it (reported snippet)', () => {
+    expectIndented([
+      'rc=0',
+      '(',
+      '  cd "$ROOT" || exit 1',
+      '  # comment with ) and (',
+      '  for name in "${!APP_@}"; do',
+      '    [[ -n "${!name}" ]] || unset "$name"',
+      '  done',
+      '  run "$@"',
+      ') > "$raw" 2> "$log" || rc=$?',
+      'echo end',
+    ]);
+  });
+
+  it.each([
+    ['command substitution', ['x=$(', '  a |', '    b', ')']],
+    ['arithmetic expansion', ['n=$((', '  1 + (2 * 3)', '))']],
+    ['nested substitutions closed together', ['x=$(foo $(', '  bar', '))']],
+    ['function with a subshell as its body', ['foo() (', '  cd /tmp', ')']],
+    ['group inside a test', ['if [[ -n $a && (', '  $b == 1 || $c == 2', ') ]]; then', '  echo ok', 'fi']],
+    ['subshell as the condition of an if', ['if (', '  a', '); then', '  b', 'elif (', '  c', '); then', '  d', 'fi']],
+    ['if closed on the line of the ")"', ['if (', '  a', '); then b; fi']],
+    ['subshell as the condition of a while', ['while (', '  a', '); do', '  b', 'done']],
+    ['list of a for', ['for x in $(', '  ls', '); do', '  echo "$x"', 'done']],
+    ['block opened after the ")"', ['(', '  a', ') || {', '  b', '}']],
+    ['loop opened after the ")"', ['(', '  a', ') | while read -r l; do', '  echo "$l"', 'done']],
+    ['")" at the end of the last line', ['x=(', '  a', '  b)']],
+    ['")" after the word that closes a block', ['x=$(', '  if a; then', '    b', '  fi)']],
+    ['parentheses opened and closed in the middle of the body', ['(', '  x=$(a', '  )', '  y=(b c)', ')']],
+    ['nested blocks', ['x=(', '  $(', '    (', '      a', '    )', '  )', '  b', ')']],
+  ])('indents the body and returns to the previous level: %s', (_name, lines) => {
+    expectIndented(['f() {', ...lines.map((line) => `  ${line}`), '  echo next', '}', 'echo end']);
+  });
+
+  it.each([
+    ['for d in */; do (', '); done'],
+    ['for d in */; do (', ') & done'],
+    ['while read -r d; do (', ') || exit 1; done < file'],
+    ['{ (', ') }'],
+  ])('closes the block of "%s" on the line "%s"', (open, close) => {
+    expectIndented([open, '  cd "$d"', '  make', close, 'echo end']);
+  });
+
+  it.each([
+    [['for d in */; do ('], 'done'],
+    [['if a; then ('], 'fi'],
+    [['while a', 'do ('], 'done'],
+    [['for d in */; do x=$('], 'done'],
+  ])('keeps the block of "%s" open after the ")"', (open, close) => {
+    expectIndented([...open, '  a', ')', '  b', close, 'echo end']);
+  });
+
+  it('keeps the continuation level around the block', () => {
+    expectIndented([
+      'docker run \\',
+      '  --name $(',
+      '    echo a',
+      '  ) \\',
+      '  --rm',
+      'cmd |',
+      '  (',
+      '    a',
+      '  ) |',
+      '  sort',
+      'a &&',
+      '  for x in $(',
+      '    ls',
+      '  ); do',
+      '    echo "$x"',
+      '  done',
+      'echo end',
+    ]);
+  });
+
+  it('does not read the ")" of a case pattern as the end of the block', () => {
+    expectIndented([
+      'x=$(',
+      '  case "$1" in',
+      '    a) echo 1 ;;',
+      '    "b" | c)',
+      '      echo $(two)',
+      '    ;;',
+      '    "d")',
+      '      echo 3',
+      '    ;;',
+      '    (e) echo 4 ;;',
+      '  esac',
+      '  case $2 in a) echo 1 ;; b) echo 2 ;; esac',
+      '  y=$(case $3 in a) echo 1 ;; esac)',
+      '  echo in case of',
+      ')',
+      'echo end',
+    ]);
+  });
+
+  it('does not read the ")" of the block as a case pattern', () => {
+    expectIndented([
+      'case $x in',
+      '  a) y=$(',
+      '    foo $(bar)',
+      '  )',
+      '  ;;',
+      '  b)',
+      '    z=(',
+      '      1',
+      '    )',
+      '  ;;',
+      'esac',
+      'echo end',
+    ]);
+  });
+
+  it('treats keywords in an array as plain items', () => {
+    expectIndented(['words=(', '  if', '  then', '  done', '  fi', '  case', '  esac', '  }', '  else', ')', 'echo end']);
+  });
+
+  it('goes back to the level of the opening line when the body is unbalanced', () => {
+    const input = ['f() {', '  (', '    fi', '    done', '  )', '  echo ok', '}', ''].join('\n');
+    const lines = format(input).split('\n');
+
+    expect(lines.slice(4)).toEqual(['  )', '  echo ok', '}', '']);
+  });
+
+  it('pairs the ")" with a "(" opened before a multi-line string', () => {
+    const input = [
+      '(',
+      '  x=$(jq \'.a',
+      '  .b\' "$1")',
+      '  y=$(cmd \'a',
+      '  b\' $(c \'d',
+      '  e\'))',
+      '  echo ok',
+      ')',
+      'echo end',
+      '',
+    ].join('\n');
+
+    expect(format(input)).toBe(input);
+  });
+
+  it('keeps the previous indentation when the "(" is not at the end of the line', () => {
+    const input = ['x=(a', 'b)', 'y=("a"', '"b")', 'z=$(cat <<EOF', '  body', 'EOF', ')', 'find . \\(', 'echo end', ''].join('\n');
+
+    expect(format(input)).toBe(input);
+  });
+
+  it('uses the configured indentation', () => {
+    expect(format('x=(\na\n)\n', { indentStyle: 'tab' })).toBe('x=(\n\ta\n)\n');
+    expect(format('x=(\na\n)\n', { indentSize: 4 })).toBe('x=(\n    a\n)\n');
+  });
+});
+
 describe('ShellFormatter.formatDocument', () => {
   it('returns edits when formatting changes the document', () => {
     const formatter = new ShellFormatter(defaultOpts);

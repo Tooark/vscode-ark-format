@@ -3,7 +3,7 @@ import { QuoteState, ShellRangeFormatterOptions } from './types';
 import { buildRangeEdits } from '@tooark/ark-format-shared/edits';
 import { normalizeToLf, trimTrailingWhitespace, reduceBlankLines, updateIndentAfterLineWithContinuation } from './utils';
 import { applyShellSpacing, toShellSpacingConfig } from './shellSpacing';
-import { continuesOnNextLine, createInitialState, dedentBeforeLine, getCodeForIndent, indentAfterLine } from './shellIndent';
+import { createInitialState, dedentBeforeLine, getControlText, indentAfterLine, indentAfterQuotedLine } from './shellIndent';
 import { detectHeredocInCode, getQuoteModeAfterLine } from './shellLex';
 
 /**
@@ -114,6 +114,7 @@ export class ShellRangeFormatter {
     const st = createInitialState();
     st.indent = this.opts.baseIndent;
     st.continuationBlocks = [...(this.opts.continuationBlocks ?? [])];
+    st.parenBlocks = structuredClone(this.opts.parenBlocks ?? []);
 
     // Itera sobre cada linha do texto selecionado
     for (const raw of rawLines) {
@@ -136,9 +137,11 @@ export class ShellRangeFormatter {
 
       const nextQuoteMode = getQuoteModeAfterLine(raw, quoteMode);
 
-      // Preserva conteúdo literal de strings multilinha sem reprocessamento.
+      // Preserva conteúdo literal de strings multilinha sem reprocessamento. O código depois da
+      // string, na última linha, ainda conta para a indentação das linhas seguintes.
       if (quoteMode !== 'code') {
         out.push(raw);
+        indentAfterQuotedLine(raw, quoteMode, nextQuoteMode, st);
         quoteMode = nextQuoteMode;
 
         continue;
@@ -146,7 +149,7 @@ export class ShellRangeFormatter {
 
       // Texto de controle da linha: apenas as partes de código (fora de aspas), preservando o
       // sinal de continuação, para que caracteres literais em strings não abram/fechem blocos
-      const controlText = this.controlTextFor(raw, quoteMode);
+      const controlText = getControlText(raw, quoteMode);
 
       // Detecta se há um heredoc na linha atual
       const heredocEnd = detectHeredocInCode(rawTrimmed);
@@ -188,24 +191,5 @@ export class ShellRangeFormatter {
 
     // Retorna o texto formatado como uma string, unindo as linhas com quebras de linha.
     return lines.join('\n');
-  }
-
-  /**
-   * Função para extrair o texto de controle de uma linha: apenas as partes de código (fora de
-   * aspas), preservando o sinal de continuação quando ele ocorre dentro de string multilinha.
-   * Mesma regra usada pelo formatador de documento (ShellFormatter).
-   * @param raw A linha original.
-   * @param quoteMode O modo de aspas vindo da linha anterior.
-   * @returns O texto de controle da linha, já trimado.
-   */
-  private controlTextFor (raw: string, quoteMode: QuoteState): string {
-    const codeParts = getCodeForIndent(raw, quoteMode).trim();
-
-    // Preserva sinal de continuação no texto de controle mesmo quando ocorre dentro de string multilinha.
-    if (continuesOnNextLine(raw, quoteMode)) {
-      return `${codeParts} \\`;
-    }
-
-    return codeParts;
   }
 }
