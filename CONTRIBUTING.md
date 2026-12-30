@@ -191,6 +191,11 @@ Releases are **per package** and automated by
 
 Do **not** hand-edit tags — the workflow derives them from `package.json`.
 
+Publishing uses trusted publishing (OIDC), so no registry token is stored. The
+Marketplace and Open VSX trust this repository, the file `publish.yml` and the
+`publish` environment, which only `main` can use. Update both registries before
+renaming any of them. On Open VSX, each new extension needs its own registration.
+
 ---
 
 ## Pull Request checklist
