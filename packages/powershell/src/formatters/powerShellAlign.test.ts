@@ -170,3 +170,31 @@ describe('PowerShellFormatter - alignAssignments', () => {
     expect(output).toContain('??= 3');
   });
 });
+
+describe('alignPowerShellAssignments - texto que começa dentro de uma string', () => {
+  // O mesmo texto é alinhado ou preservado, conforme o ponto do documento em que ele começa
+  const text = 'a = 1\nlongo = 2';
+
+  it('alinha quando o texto começa no código', () => {
+    expect(alignPowerShellAssignments(text)).toBe('a     = 1\nlongo = 2');
+    expect(alignPowerShellAssignments(text, { quoteMode: 'code', midLine: false })).toBe('a     = 1\nlongo = 2');
+  });
+
+  it.each(['sq', 'dq', 'hereSq', 'hereDq', 'dq>sub1>sq'] as const)('preserva o texto quando ele começa em %s', (quoteMode) => {
+    expect(alignPowerShellAssignments(text, { quoteMode, midLine: false })).toBe(text);
+  });
+
+  it('alinha o código depois do fim da string', () => {
+    const input = `${text}\n'@ | Out-Null\n$a = 1\n$longo = 2`;
+    const expected = `${text}\n'@ | Out-Null\n$a     = 1\n$longo = 2`;
+
+    expect(alignPowerShellAssignments(input, { quoteMode: 'hereSq', midLine: false })).toBe(expected);
+  });
+
+  it('no meio de uma linha, o terminador no início do texto não fecha a here-string', () => {
+    const input = `'@\n${text}`;
+
+    expect(alignPowerShellAssignments(input, { quoteMode: 'hereSq', midLine: true })).toBe(input);
+    expect(alignPowerShellAssignments(input, { quoteMode: 'hereSq', midLine: false })).toBe('\'@\na     = 1\nlongo = 2');
+  });
+});

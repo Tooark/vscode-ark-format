@@ -289,3 +289,38 @@ describe('PowerShellRangeFormatter: chaves em linhas de continuação', () => {
     expect(formatRange(expected, { reindent: true, baseIndent: 0 })).toBe(expected);
   });
 });
+
+// Os casos de preservação do texto comuns ao documento e à seleção estão em powerShellLiteralText.test.ts
+describe('PowerShellRangeFormatter: strings multilinha e here-strings', () => {
+  const variants: Array<[string, Partial<PowerShellRangeFormatterOptions>]> = [
+    ['sem reindent', { reindent: false }],
+    ['com reindent', { reindent: true }],
+    ['com reindent e alignAssignments', { reindent: true, alignAssignments: true }]
+  ];
+
+  it.each(variants)('preserva o texto da seleção que começa dentro de uma string: %s', (_name, opts) => {
+    const text = 'a = 1\nlongo   =   2\n    x{   \n\n\n\nfim';
+
+    expect(formatRange(text, { ...opts, start: { quoteMode: 'dq', midLine: false } })).toBe(text);
+    expect(formatRange(text, { ...opts, start: { quoteMode: 'hereSq', midLine: false } })).toBe(text);
+  });
+
+  it.each(variants)('no meio de uma linha, o terminador no início da seleção é texto: %s', (_name, opts) => {
+    const input = '\'@   \nx   =   1';
+
+    expect(formatRange(input, { ...opts, start: { quoteMode: 'hereSq', midLine: true } })).toBe(input);
+    expect(formatRange(input, { ...opts, start: { quoteMode: 'hereSq', midLine: false } })).toBe('\'@\nx = 1');
+  });
+
+  it('conta o código depois do fim da string para a indentação', () => {
+    const input = 'a\n\'@) {\nGet-Date\n}\nGet-Date';
+
+    expect(formatRange(input, { start: { quoteMode: 'hereSq', midLine: false } })).toBe('a\n\'@) {\n  Get-Date\n}\nGet-Date');
+  });
+
+  it('encerra a continuação quando a string dela termina', () => {
+    const input = 'Test-Foo || Write-Error "a\nb\nc"\nGet-Date';
+
+    expect(formatRange(input)).toBe(input);
+  });
+});

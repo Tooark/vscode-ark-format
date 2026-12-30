@@ -1,11 +1,11 @@
 import * as vscode from 'vscode';
 import { applyEditorConfigOverrides, formatterConfigKeys, getConfig, parseEditorConfig, powerShellConfigKeys } from './formatters/editorConfigReader';
 import { PowerShellFormatter } from './formatters/powerShellFormatter';
-import { createInitialState, dedentBeforeLine, indentAfterLine } from './formatters/powerShellIndent';
-import { getCodePartsOnly, getQuoteModeAfterLine, isBlockCommentEnd, isBlockCommentStart, isShebang, isFullLineComment } from './formatters/powerShellLex';
+import { createInitialState, dedentBeforeLine, getControlText, indentAfterLine, indentAfterQuotedLine } from './formatters/powerShellIndent';
+import { getQuoteModeAfterLine, isBlockCommentEnd, isBlockCommentStart, isShebang, isFullLineComment } from './formatters/powerShellLex';
 import { PowerShellRangeFormatter } from './formatters/powerShellRangeFormatter';
 import { POWERSHELL_LANGUAGE_IDS, SUPPORTED_DOCUMENT_SCHEMES } from './formatters/types';
-import type { IndentStyle, LineEnding, PowerShellFormatterOptions, PowerShellLanguageId, QuoteState } from './formatters/types';
+import type { IndentStyle, LineEnding, PowerShellFormatterOptions, PowerShellLanguageId, QuoteState, SelectionStart } from './formatters/types';
 
 /**
  * Função de ativação da extensão. Registra os provedores de formatação para documentos e intervalos.
@@ -96,8 +96,10 @@ export function activate (context: vscode.ExtensionContext) {
         formatterOptions = applyEditorConfigOverrides(formatterOptions, ecProps);
       }
 
-      // Calcula baseIndent (profundidade de condicionais) a partir das linhas anteriores à seleção
-      const baseIndent = reindent && useDocumentContext ? computeBaseIndent(document, range.start.line) : 0;
+      // Analisa as linhas anteriores à seleção. O estado de aspas é sempre usado: sem ele, o texto de
+      // uma string seria formatado como código. O nível de indentação depende da configuração.
+      const context = computeSelectionContext(document, range.start);
+      const baseIndent = reindent && useDocumentContext ? context.baseIndent : 0;
 
       // Cria o formatador de intervalo com as opções construídas, incluindo baseIndent
       const formatter = new PowerShellRangeFormatter({
@@ -106,7 +108,8 @@ export function activate (context: vscode.ExtensionContext) {
         insertFinalNewline: false,
         lineEnding: 'Auto',
         reindent,
-        baseIndent
+        baseIndent,
+        start: context.start
       });
 
       return formatter.formatRange(document, range);
@@ -140,19 +143,18 @@ function buildFormatterOptions (cfg: vscode.WorkspaceConfiguration, editorOption
 }
 
 /**
- * Função para calcular o nível de indentação base a partir do contexto do documento,
- * analisando as linhas anteriores à seleção.
+ * Função para calcular o contexto de uma seleção a partir do trecho do documento anterior a ela.
  * @param document O documento a ser analisado.
- * @param startLine A linha inicial da seleção.
- * @returns O nível de indentação base.
+ * @param position A posição inicial da seleção.
+ * @returns O nível de indentação base e o ponto em que a seleção começa (ver `SelectionStart`).
  */
-function computeBaseIndent (document: vscode.TextDocument, startLine: number): number {
+function computeSelectionContext (document: vscode.TextDocument, position: vscode.Position): { baseIndent: number; start: SelectionStart } {
   const st = createInitialState();
   let quoteMode: QuoteState = 'code';
   let inBlockComment = false;
 
   // Itera sobre as linhas anteriores à seleção para calcular o estado de indentação
-  for (let i = 0; i < startLine; i++) {
+  for (let i = 0; i < position.line; i++) {
     const raw = document.lineAt(i).text;
     const rawTrimmed = raw.trim();
 
@@ -163,11 +165,11 @@ function computeBaseIndent (document: vscode.TextDocument, startLine: number): n
       continue;
     }
 
-    const controlText = getCodePartsOnly(raw, quoteMode).trim();
     const nextQuoteMode = getQuoteModeAfterLine(raw, quoteMode);
 
-    // Ignora conteúdo interno de strings multilinha para cálculo de contexto.
+    // Ignora conteúdo interno de strings multilinha; só o código fora delas conta para o contexto.
     if (quoteMode !== 'code') {
+      indentAfterQuotedLine(raw, quoteMode, nextQuoteMode, st);
       quoteMode = nextQuoteMode;
 
       continue;
@@ -181,12 +183,20 @@ function computeBaseIndent (document: vscode.TextDocument, startLine: number): n
     }
 
     // Atualiza o estado de indentação com base na linha atual
+    const controlText = getControlText(raw, quoteMode);
     dedentBeforeLine(controlText, st);
     indentAfterLine(controlText, st);
     quoteMode = nextQuoteMode;
   }
 
-  return Math.max(0, st.indent);
+  const midLine = position.character > 0;
+
+  // O trecho da linha antes da seleção também pode abrir ou fechar uma string
+  if (midLine && !inBlockComment) {
+    quoteMode = getQuoteModeAfterLine(document.lineAt(position.line).text.slice(0, position.character), quoteMode);
+  }
+
+  return { baseIndent: Math.max(0, st.indent), start: { quoteMode, midLine } };
 }
 
 /**

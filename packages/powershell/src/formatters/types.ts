@@ -30,7 +30,7 @@ export type QuoteKind =
  * Tipagem para o estado de aspas carregado de uma linha para a seguinte pelo lexer PowerShell.
  * - Nos casos simples, é um único `QuoteKind` (`code`, `sq`, `dq`, `hereSq` ou `hereDq`).
  * - Quando a linha termina dentro de contextos aninhados — por exemplo, dentro de uma
- *   subexpressão `$(...)` de uma string de aspas duplas, onde as aspas formam um novo contexto —,
+ *   subexpressão `$(...)` de `"..."` ou de `@"..."@`, onde as aspas formam um novo contexto —,
  *   a pilha de contextos é serializada de fora para dentro, separada por `>`. Exemplos: `dq>sub1`
  *   (dentro de `"$(`) e `dq>sub1>sq` (dentro de `'...'` em `"$( ...`), onde `subN` é uma
  *   subexpressão com N parênteses abertos.
@@ -72,10 +72,25 @@ export interface PowerShellFormatterOptions extends FormatterOptions {
  * Estende as opções gerais de formatação (`PowerShellFormatterOptions`) e adiciona:
  * - `reindent`: Se deve reindentar o intervalo selecionado.
  * - `baseIndent`: Nível de indentação base calculado a partir do contexto do documento.
+ * - `start`: O ponto do documento em que a seleção começa. Sem ele, a seleção começa no código
+ *   normal e no início de uma linha.
  */
 export interface PowerShellRangeFormatterOptions extends PowerShellFormatterOptions {
   reindent: boolean;
   baseIndent: number;
+  start?: SelectionStart;
+}
+
+/**
+ * Ponto do documento em que uma seleção começa.
+ * - `quoteMode`: O estado de aspas nesse ponto. Uma seleção pode começar dentro de uma string
+ *   multilinha, e então o texto dela não é código.
+ * - `midLine`: Se a seleção começa no meio de uma linha. O terminador de uma here-string só vale na
+ *   coluna 0 do documento, que não é a do início da seleção nesse caso.
+ */
+export interface SelectionStart {
+  quoteMode: QuoteState;
+  midLine: boolean;
 }
 
 /**

@@ -1,11 +1,11 @@
 import type * as vscode from 'vscode';
 import { QuoteState, PowerShellFormatterOptions } from './types';
 import { applyPowerShellSpacing, toPowerShellSpacingConfig } from './powerShellSpacing';
-import { createInitialState, dedentBeforeLine, indentAfterLine } from './powerShellIndent';
+import { createInitialState, dedentBeforeLine, getControlText, indentAfterLine } from './powerShellIndent';
 import { buildFullDocumentEdits } from '@tooark/ark-format-shared/edits';
 import { isShebang } from '@tooark/ark-format-shared/lex';
 import { alignPowerShellAssignments } from './powerShellAlign';
-import { detectHeredocInCode, getCodePartsOnly, getQuoteModeAfterLine, isBlockCommentStart, isBlockCommentEnd, isCommentHelpKeyword, isHereStringLine } from './powerShellLex';
+import { getQuoteModeAfterLine, isBlockCommentStart, isBlockCommentEnd, isCommentHelpKeyword, isHereStringLine, isLiteralQuoteState } from './powerShellLex';
 import { formatTextGeneric } from './utils';
 
 /**
@@ -41,16 +41,20 @@ export class PowerShellFormatter {
       dedentBeforeLine,
       indentAfterLine,
       isShebang,
-      detectHeredocInCode,
-      getCodePartsOnly,
+      // Here-strings são estados de aspas do lexer (`hereSq`/`hereDq`), como as demais strings
+      detectHeredocInCode: () => null,
+      getCodePartsOnly: getControlText,
       getQuoteModeAfterLine,
-      applySpacing: (line: string, opts: PowerShellFormatterOptions) => applyPowerShellSpacing(line, toPowerShellSpacingConfig(opts)),
+      trackQuotedLine: indentAfterLine,
+      applySpacing: (line: string) => this.applySpacing(line),
       detectBlockCommentStart: isBlockCommentStart,
       isBlockCommentEnd,
       isBlockCommentKeyword: isCommentHelpKeyword,
       formatBlockComments: this.opts.formatBlockComments ?? false,
-      // Corpo e terminador de here-string dentro de subexpressão em string multilinha são preservados sem reindentação.
-      isVerbatimQuoteLine: (_line: string, quoteMode: QuoteState) => isHereStringLine(quoteMode)
+      // O texto de strings multilinha e de here-strings é um dado: é preservado sem reindentação e com os
+      // espaços no fim das linhas. O código dentro de "$(...)" ainda é reindentado.
+      isVerbatimQuoteLine: (_line: string, quoteMode: QuoteState) => isLiteralQuoteState(quoteMode),
+      preserveLiteralWhitespace: true
     });
 
     // Alinhamento vertical dos operadores de atribuição em blocos contíguos, quando habilitado
@@ -59,5 +63,20 @@ export class PowerShellFormatter {
     }
 
     return formatted;
+  }
+
+  /**
+   * Função para aplicar as regras de espaçamento a uma linha de código. Os espaços no fim de uma linha
+   * que abre uma string multilinha fazem parte do texto dela; os que vêm depois de `@'` ou `@"` não.
+   * @param line - A linha sem os espaços iniciais.
+   * @returns A linha com o espaçamento aplicado.
+   */
+  private applySpacing (line: string): string {
+    const opensHereString = isHereStringLine(getQuoteModeAfterLine(line));
+
+    return applyPowerShellSpacing(
+      this.opts.trimTrailingWhitespace && opensHereString ? line.trimEnd() : line,
+      toPowerShellSpacingConfig(this.opts)
+    );
   }
 }

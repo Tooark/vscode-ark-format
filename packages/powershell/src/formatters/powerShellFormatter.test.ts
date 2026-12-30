@@ -885,3 +885,40 @@ describe('PowerShellFormatter.formatText: parênteses em linhas de continuação
     expect(format(expected)).toBe(expected);
   });
 });
+
+// Os casos de preservação do texto comuns ao documento e à seleção estão em powerShellLiteralText.test.ts
+describe('PowerShellFormatter.formatText: strings multilinha e here-strings', () => {
+  it('não altera o texto de uma string multilinha ao indentar o código', () => {
+    const input = 'function Test {\nif ($Help) {\n"Uso: test [opcoes]\n  -h  ajuda\n    detalhes"\n}\n}\n';
+    const expected = 'function Test {\n  if ($Help) {\n    "Uso: test [opcoes]\n  -h  ajuda\n    detalhes"\n  }\n}\n';
+
+    expect(format(input)).toBe(expected);
+    expect(format(expected)).toBe(expected);
+  });
+
+  it('formata o código que vem depois do terminador da here-string', () => {
+    const input = 'function Test {\n@\'\na:\n  b\n\'@ | Set-Content a.yml\nif ($x)   {\nGet-Date\n}\n}\nWrite-Host   fim\n';
+    const expected = 'function Test {\n  @\'\na:\n  b\n\'@ | Set-Content a.yml\n  if ($x) {\n    Get-Date\n  }\n}\nWrite-Host fim\n';
+
+    expect(format(input)).toBe(expected);
+  });
+
+  it('volta ao nível de origem depois de uma string que fecha um parêntese ou um bloco', () => {
+    const input = 'Write-Host ("a\nb")\n$jobs | ForEach-Object { Write-Host "c\n$_" }\nGet-Date\n';
+
+    expect(format(input)).toBe(input);
+  });
+
+  it('com trimTrailingWhitespace, remove os espaços depois da abertura da here-string', () => {
+    const input = '$t = @\'  \na  \n\'@\n';
+
+    expect(format(input)).toBe('$t = @\'\na  \n\'@\n');
+    expect(format(input, { trimTrailingWhitespace: false })).toBe(input);
+  });
+
+  it('com alignAssignments, não alinha o texto', () => {
+    const input = '$a = @\'\nb = 1\nlongo = 2\n\'@\n$c = 1\n$longo = 2\n';
+
+    expect(format(input, { alignAssignments: true })).toBe('$a = @\'\nb = 1\nlongo = 2\n\'@\n$c     = 1\n$longo = 2\n');
+  });
+});

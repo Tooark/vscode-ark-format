@@ -2,5 +2,6 @@ export {
   formatTextGeneric,
   normalizeToLf,
   reduceBlankLines,
-  trimTrailingWhitespace
+  trimTrailingWhitespace,
+  updateIndentAfterLineWithContinuation
 } from '@tooark/ark-format-shared/document';

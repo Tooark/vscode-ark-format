@@ -1,4 +1,4 @@
-import { QuoteKind, QuoteState } from './types';
+import { QuoteKind, QuoteState, SelectionStart } from './types';
 export { isShebang, isFullLineComment } from '@tooark/ark-format-shared/lex';
 
 // Palavras-chave de comment-based help (ex.: .SYNOPSIS, .DESCRIPTION, .EXAMPLE) começam com ponto seguido de letra.
@@ -37,7 +37,7 @@ export function isCommentHelpKeyword (trimmed: string): boolean {
 /**
  * Tipagem para um contexto da pilha do lexer PowerShell:
  * - `sq`, `dq`, `hereSq`, `hereDq`: strings e here-strings, com as mesmas regras de `QuoteKind`.
- * - `sub`: subexpressão `$(...)` aberta dentro de uma string de aspas duplas, com a quantidade de
+ * - `sub`: subexpressão `$(...)` aberta dentro de `"..."` ou de `@"..."@`, com a quantidade de
  *   parênteses ainda abertos. Dentro dela as aspas formam um novo contexto, como no código normal.
  * A pilha vazia representa o código normal, fora de qualquer string.
  */
@@ -141,7 +141,9 @@ function readVerbatimSpan (input: string, i: number): { kind: 'variable' | 'comm
  * - `dq`: a crase escapa o próximo caractere, `"` fecha a string e `$(` abre uma subexpressão.
  * - `sub`: como o código normal, mas parênteses fora de aspas são contados e o `)` que zera a
  *   contagem fecha a subexpressão; `#` no início de um token é comentário até o fim da linha.
- * - `hereSq`/`hereDq`: a linha cujo conteúdo trimado é o terminador (`'@`/`"@`) fecha o contexto.
+ * - `hereSq`/`hereDq`: o terminador (`'@`/`"@`) só vale na coluna 0, e o que vem depois dele na linha
+ *   já é código (`'@ | Set-Content x`). Recuado, ele faz parte do texto. Em `hereDq`, como em `dq`, a
+ *   crase escapa o próximo caractere e `$(` abre uma subexpressão, que pode ter outra here-string.
  * @param input - A linha em análise.
  * @param i - A posição do caractere atual.
  * @param stack - A pilha de contextos, alterada no lugar.
@@ -235,15 +237,27 @@ function lexStep (input: string, i: number, stack: LexFrame[], hereStrings: bool
       }
 
       return 1;
-    case 'hereSq':  // Here-string verbatim: encerra na linha cujo trim seja `'@`
-      if (input.trim() === "'@") {
+    case 'hereSq':  // Here-string verbatim: encerra com `'@` na coluna 0
+    case 'hereDq':  // Here-string expansível: encerra com `"@` na coluna 0
+      if (i === 0 && input.startsWith(top.kind === 'hereSq' ? "'@" : '"@')) {
         stack.pop();
+
+        return 2;
       }
 
-      return 1;
-    case 'hereDq':  // Here-string expansível: encerra na linha cujo trim seja `"@`
-      if (input.trim() === '"@') {
-        stack.pop();
+      // Na here-string verbatim, o resto da linha é texto
+      if (top.kind === 'hereSq') {
+        return input.length - i;
+      }
+
+      if (ch === '`' && hasNext) {
+        return 2;
+      }
+
+      if (ch === '$' && next === '(') {
+        stack.push({ kind: 'sub', depth: 1 });
+
+        return 2;
       }
 
       return 1;
@@ -252,9 +266,7 @@ function lexStep (input: string, i: number, stack: LexFrame[], hereStrings: bool
 
 /**
  * Função para verificar se, a partir do estado de aspas vindo da linha anterior, a linha atual
- * pertence a uma here-string (corpo ou terminador). Usada para here-strings declaradas dentro de
- * subexpressões em strings multilinha, cujas linhas devem ser preservadas sem reindentação: o
- * conteúdo é literal e o terminador precisa permanecer na coluna 0.
+ * pertence a uma here-string (corpo ou terminador), no nível do código ou dentro de uma subexpressão.
  * @param state - O estado de aspas vindo da linha anterior.
  * @returns `true` se a linha pertence a uma here-string.
  */
@@ -262,6 +274,35 @@ export function isHereStringLine (state: QuoteState): boolean {
   const top = parseQuoteState(state).at(-1);
 
   return top?.kind === 'hereSq' || top?.kind === 'hereDq';
+}
+
+/**
+ * Função para verificar se um estado de aspas está dentro de texto literal: uma string (`'...'` ou
+ * `"..."`) ou uma here-string. Os espaços e as linhas em branco desse texto fazem parte do valor,
+ * então a linha que começa nesse estado é preservada sem alterações.
+ * Dentro de `"$(...)"` há código, que pode ser reindentado. Uma here-string é preservada inteira,
+ * inclusive o código das subexpressões dela.
+ * @param state - O estado de aspas vindo da linha anterior.
+ * @returns `true` se o estado for de texto literal.
+ */
+export function isLiteralQuoteState (state: QuoteState): boolean {
+  const stack = parseQuoteState(state);
+  const top = stack.at(-1);
+
+  return top !== undefined && (top.kind !== 'sub' || stack.some((frame) => frame.kind === 'hereDq'));
+}
+
+/**
+ * Função para preparar uma linha de uma seleção para o lexer. Se a seleção começa no meio de uma linha,
+ * a primeira linha dela não está na coluna 0, e um `'@` ali não termina uma here-string: um espaço no
+ * lugar do trecho não selecionado mantém essa informação.
+ * @param raw - A linha da seleção.
+ * @param index - O índice da linha na seleção.
+ * @param start - O ponto do documento em que a seleção começa.
+ * @returns A linha a ser analisada pelo lexer.
+ */
+export function toLexerLine (raw: string, index: number, start?: SelectionStart): string {
+  return index === 0 && start?.midLine ? ` ${raw}` : raw;
 }
 
 /**
@@ -402,32 +443,4 @@ export function getQuoteModeAfterLine (input: string, initialMode: QuoteState = 
   }
 
   return serializeQuoteState(stack);
-}
-
-/**
- * Função para detectar o início de uma here-string do PowerShell na parte de código da linha
- * (ou seja, não dentro de aspas ou comentários). Uma here-string sempre abre com `@'`/`@"` no fim
- * da linha e só encerra numa linha própria cujo conteúdo trimado seja o terminador. Assim, se a
- * linha termina em modo `hereSq`/`hereDq`, ela abriu uma here-string.
- *
- * O corpo de uma here-string é literal e o terminador (`'@`/`"@`) precisa ficar na coluna 0, por
- * isso o bloco é tratado pelo mecanismo de heredoc (preservação verbatim), e não pelo caminho de
- * reindentação de aspas multilinha.
- * @param trimmed - A linha de código já trimada (sem espaços no início ou no final).
- * @returns O terminador da here-string (`'@` ou `"@`) se a linha a abre, ou null caso contrário.
- */
-export function detectHeredocInCode (trimmed: string): string | null {
-  const mode = getQuoteModeAfterLine(trimmed, 'code');
-
-  // Here-string verbatim `@' ... '@`: encerra com uma linha cujo trim seja `'@`.
-  if (mode === 'hereSq') {
-    return "'@";
-  }
-
-  // Here-string expansível `@" ... "@`: encerra com uma linha cujo trim seja `"@`.
-  if (mode === 'hereDq') {
-    return '"@';
-  }
-
-  return null;
 }

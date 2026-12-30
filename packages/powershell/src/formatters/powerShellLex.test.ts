@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { splitByQuotesPreserve, getCodePartsOnly, getQuoteModeAfterLine, detectHeredocInCode, isCommentStart, isShebang, isFullLineComment, isHereStringLine } from './powerShellLex';
+import { splitByQuotesPreserve, getCodePartsOnly, getQuoteModeAfterLine, isCommentStart, isShebang, isFullLineComment, isHereStringLine, isLiteralQuoteState, toLexerLine } from './powerShellLex';
 
 describe('splitByQuotesPreserve', () => {
   it('retorna código puro sem aspas', () => {
@@ -85,16 +85,14 @@ describe('getCodePartsOnly', () => {
     expect(result).toBe('$x = ');
   });
 
-  it('retorna @ como código após terminador hereDq (mode transita para code)', () => {
-    // Quando input.trim() === '"@', mode transita para code no '"', e '@' é adicionado como código
-    const result = getCodePartsOnly('"@', 'hereDq');
-    expect(result).toBe('@');
-  });
-
-  it('retorna @ como código após terminador hereSq (mode transita para code)', () => {
-    // Quando input.trim() === "'@", mode transita para code no "'", e '@' é adicionado como código
-    const result = getCodePartsOnly("'@", 'hereSq');
-    expect(result).toBe('@');
+  it.each([
+    ['"@', 'hereDq', ''],
+    ["'@", 'hereSq', ''],
+    ['"@ -f $x', 'hereDq', ' -f $x'],
+    ["'@ | Set-Content a.txt", 'hereSq', ' | Set-Content a.txt'],
+    ["  '@ | texto", 'hereSq', '']
+  ] as const)('na linha %j de uma here-string (%s), só o que vem depois do terminador é código', (line, mode, expected) => {
+    expect(getCodePartsOnly(line, mode)).toBe(expected);
   });
 
   it('respeita initialMode sq - ignora conteúdo até fechar aspas', () => {
@@ -143,12 +141,39 @@ describe('getQuoteModeAfterLine', () => {
     expect(getQuoteModeAfterLine("$x = @'")).toBe('hereSq');
   });
 
-  it('fecha hereDq ao encontrar "@ como trim da linha', () => {
+  it('fecha hereDq ao encontrar "@ na coluna 0', () => {
     expect(getQuoteModeAfterLine('"@', 'hereDq')).toBe('code');
   });
 
-  it("fecha hereSq ao encontrar '@ como trim da linha", () => {
+  it("fecha hereSq ao encontrar '@ na coluna 0", () => {
     expect(getQuoteModeAfterLine("'@", 'hereSq')).toBe('code');
+  });
+
+  it('mantém a here-string aberta quando o terminador está recuado ou é do outro tipo', () => {
+    expect(getQuoteModeAfterLine("  '@", 'hereSq')).toBe('hereSq');
+    expect(getQuoteModeAfterLine('\t"@', 'hereDq')).toBe('hereDq');
+    expect(getQuoteModeAfterLine("'@", 'hereDq')).toBe('hereDq');
+  });
+
+  it('lê como código o que vem depois do terminador', () => {
+    expect(getQuoteModeAfterLine("'@ + 'aberta", 'hereSq')).toBe('sq');
+    expect(getQuoteModeAfterLine('"@ | Foo @\'', 'hereDq')).toBe('hereSq');
+    expect(getQuoteModeAfterLine("'@)\"", 'dq>sub1>hereSq')).toBe('code');
+  });
+
+  it('reconhece a subexpressão dentro de uma here-string expansível', () => {
+    let mode = getQuoteModeAfterLine('a "$(if ($x) { @"', 'hereDq');
+    expect(mode).toBe('hereDq>sub1>hereDq');
+
+    // O terminador fecha a here-string de dentro, não a de fora
+    mode = getQuoteModeAfterLine('"@', mode);
+    expect(mode).toBe('hereDq>sub1');
+    expect(getQuoteModeAfterLine("})\" it's", mode)).toBe('hereDq');
+  });
+
+  it('não abre subexpressão com $( escapado nem em here-string verbatim', () => {
+    expect(getQuoteModeAfterLine('a `$(b', 'hereDq')).toBe('hereDq');
+    expect(getQuoteModeAfterLine('a $(b', 'hereSq')).toBe('hereSq');
   });
 
   it('mantém hereDq se linha não for terminador', () => {
@@ -172,25 +197,34 @@ describe('getQuoteModeAfterLine', () => {
   });
 });
 
-describe('detectHeredocInCode', () => {
-  it("detecta abertura de here-string verbatim @' e retorna o terminador '@", () => {
-    expect(detectHeredocInCode("$text = @'")).toBe("'@");
-  });
-
-  it('detecta abertura de here-string expansível @" e retorna o terminador "@', () => {
-    expect(detectHeredocInCode('$text = @"')).toBe('"@');
-  });
-
+describe('abertura de here-string', () => {
   it('detecta here-string mesmo com string comum antes na mesma linha', () => {
-    expect(detectHeredocInCode('$x = "prefix" + @"')).toBe('"@');
-  });
-
-  it('retorna null quando não há heredoc', () => {
-    expect(detectHeredocInCode('Write-Host "hello"')).toBeNull();
+    expect(getQuoteModeAfterLine('$x = "prefix" + @"')).toBe('hereDq');
   });
 
   it("não detecta @' dentro de string", () => {
-    expect(detectHeredocInCode("Write-Host \"@'\"")).toBeNull();
+    expect(getQuoteModeAfterLine("Write-Host \"@'\"")).toBe('code');
+  });
+});
+
+describe('isLiteralQuoteState', () => {
+  it.each(['sq', 'dq', 'hereSq', 'hereDq', 'dq>sub1>sq', 'dq>sub2>hereDq', 'hereDq>sub1'] as const)('%s é texto literal', (state) => {
+    expect(isLiteralQuoteState(state)).toBe(true);
+  });
+
+  it.each(['code', 'dq>sub1', 'dq>sub1>dq>sub1'] as const)('%s é código', (state) => {
+    expect(isLiteralQuoteState(state)).toBe(false);
+  });
+});
+
+describe('toLexerLine', () => {
+  it('tira da coluna 0 só a primeira linha de uma seleção que começa no meio de uma linha', () => {
+    const start = { quoteMode: 'hereSq', midLine: true } as const;
+
+    expect(getQuoteModeAfterLine(toLexerLine("'@", 0, start), 'hereSq')).toBe('hereSq');
+    expect(toLexerLine("'@", 1, start)).toBe("'@");
+    expect(toLexerLine("'@", 0, { ...start, midLine: false })).toBe("'@");
+    expect(toLexerLine("'@", 0)).toBe("'@");
   });
 });
 
@@ -295,7 +329,7 @@ describe('aspas aninhadas em subexpressão dentro de aspas duplas', () => {
   });
 
   it('não detecta here-string aninhada como here-string de nível superior', () => {
-    expect(detectHeredocInCode("$x = \"$(@'")).toBeNull();
+    expect(getQuoteModeAfterLine("$x = \"$(@'")).toBe('dq>sub1>hereSq');
     expect(isHereStringLine('hereSq')).toBe(true);
     expect(isHereStringLine('code')).toBe(false);
   });
@@ -382,8 +416,8 @@ describe('# no início de um token, variáveis entre chaves e comentários de bl
     expect(getQuoteModeAfterLine('"a $(cmd <# ) " #> b) c"')).toBe('code');
   });
 
-  it('detectHeredocInCode reconhece a here-string após um # no meio de uma palavra', () => {
-    expect(detectHeredocInCode('New-Snippet -Lang C# -Body @"')).toBe('"@');
+  it('getQuoteModeAfterLine reconhece a here-string após um # no meio de uma palavra', () => {
+    expect(getQuoteModeAfterLine('New-Snippet -Lang C# -Body @"')).toBe('hereDq');
   });
 
   it('isCommentStart segue o início de token do PowerShell', () => {
