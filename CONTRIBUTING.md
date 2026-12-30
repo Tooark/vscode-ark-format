@@ -185,8 +185,9 @@ Releases are **per package** and automated by
    - Release date / Data de lançamento: **YYYY-MM-DD**
    ```
 
-4. Merge to `main`. The workflow tags `<pkg><version>`, builds, scans, and
-   publishes the `.vsix` to the Marketplace.
+4. Merge the pull request to `main` (direct pushes are blocked). The workflow
+   scans, builds and tests, publishes the `.vsix` to the Marketplace and Open
+   VSX, and then tags `<pkg><version>`. A failing test stops the release.
 
 Do **not** hand-edit tags — the workflow derives them from `package.json`.
 

@@ -6,8 +6,9 @@ on:
       - main
   workflow_dispatch:
 
+# Read-only by default. Only build-and-publish can write (tag and GitHub Release).
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   # ──────────────────────────────────────────────
@@ -131,7 +132,6 @@ jobs:
 
       - name: Run tests
         run: pnpm --filter @tooark/ark-format-shared run test
-        continue-on-error: true
 
   # ──────────────────────────────────────────────
   # 4. Build, test & publish each package
@@ -144,6 +144,8 @@ jobs:
       - security-scan
       - test-shared
     if: needs.release-meta.outputs.has_publishable == 'true'
+    permissions:
+      contents: write # pushes the version tag and creates the GitHub Release
 
     strategy:
       fail-fast: false
@@ -192,7 +194,6 @@ jobs:
       - name: Run tests
         if: steps.check.outputs.skip != 'true' && matrix.pkg != 'pack'
         run: xvfb-run -a pnpm --filter ark-format-${{ matrix.pkg }} run test
-        continue-on-error: true
 
       - name: Package extension (.vsix)
         if: steps.check.outputs.skip != 'true'
@@ -228,6 +229,9 @@ jobs:
       # backoff. A timeout can also land *after* the server accepted the
       # upload, so "already exists/published" is treated as success — that
       # keeps a re-run of a failed job idempotent.
+      #
+      # vsce and ovsx are root devDependencies, pinned by pnpm-lock.yaml. Do not
+      # install them here: an unpinned install would run with the publish token.
       - name: Publish to VS Code Marketplace
         if: steps.check.outputs.skip != 'true'
         env:
@@ -268,13 +272,12 @@ jobs:
           PKG: ${{ matrix.pkg }}
         run: |
           set -eu
-          npm install -g ovsx
           cd "packages/${PKG}"
           VSIX_FILE=$(ls *.vsix | head -n 1)
 
           MAX_ATTEMPTS=5
           for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
-            if OUT=$(ovsx publish "$VSIX_FILE" 2>&1); then
+            if OUT=$(pnpm exec ovsx publish "$VSIX_FILE" 2>&1); then
               printf '%s\n' "$OUT"
               exit 0
             fi
