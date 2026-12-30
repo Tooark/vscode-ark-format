@@ -166,3 +166,50 @@ $sorted = @(
 
 Write-Output $policy
 Write-Output ($sorted -join ',')
+
+# Texto de strings multilinha e here-strings (1.2.8)
+# O texto entre aspas fica como foi escrito: recuo, linhas na coluna 0 e linhas em branco.
+# A here-string so termina em '@ ou "@ na coluna 0, e o que vem depois disso e codigo.
+# As linhas depois de '")' voltam ao nivel de origem.
+function Get-ReleaseText {
+    param([string]$Name = 'demo')
+
+    if ($Name) {
+        $usage = "Uso: $Name [opcoes]
+  -h  ajuda
+    -v  versao
+
+
+Fim da ajuda"
+    }
+
+    Write-Output ("Release:
+$Name")
+
+    $manifest = @'
+app:
+  name: demo
+  note: "um '@ recuado ainda e texto"
+  '@
+  tags:
+    - a   b
+'@ -replace 'demo', $Name
+
+    $items = @"
+<ul>
+$(
+foreach ($i in 1..2) {
+@"
+  <li>$i</li>
+"@
+}
+)
+</ul>
+"@
+
+    if ($usage) {
+        $usage, $manifest, $items
+    }
+}
+
+Get-ReleaseText -Name 'ark'
