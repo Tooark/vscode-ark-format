@@ -1,7 +1,7 @@
 import { alignAssignmentBlocks, AlignableAssignmentParts, AssignmentAlignMeta } from '@tooark/ark-format-shared/align';
 import { hasOddTrailingExplicitMarker } from '@tooark/ark-format-shared/indent';
-import { getCodePartsOnly, getQuoteModeAfterLine, isBlockCommentEnd, isBlockCommentStart } from './powerShellLex';
-import type { QuoteState } from './types';
+import { getCodePartsOnly, getQuoteModeAfterLine, isBlockCommentEnd, isBlockCommentStart, toLexerLine } from './powerShellLex';
+import type { QuoteState, SelectionStart } from './types';
 
 /**
  * Expressão regular para atribuições de variável do PowerShell, com escopo opcional
@@ -51,9 +51,10 @@ export function parsePowerShellAssignment (line: string): AlignableAssignmentPar
  *   pertencem à atribuição anterior e não encerram o bloco, mas não são realinhadas.
  * - Conteúdo de here-strings e blocos de comentário nunca é alterado.
  * @param formattedText O texto PowerShell já formatado.
+ * @param start O ponto do documento em que o texto começa, quando ele é uma seleção.
  * @returns O texto com os operadores de atribuição alinhados por bloco.
  */
-export function alignPowerShellAssignments (formattedText: string): string {
+export function alignPowerShellAssignments (formattedText: string, start?: SelectionStart): string {
   // O texto já formatado pode usar CRLF (padrão da extensão); normaliza para LF antes da
   // varredura, pois o `\r` no fim das linhas impede o reconhecimento das atribuições e
   // dos delimitadores de here-string, e restaura o CRLF ao final.
@@ -61,12 +62,12 @@ export function alignPowerShellAssignments (formattedText: string): string {
   const normalizedText = usesCrlf ? formattedText.replace(/\r\n/g, '\n') : formattedText;
   const lines = normalizedText.split('\n');
   const meta: AssignmentAlignMeta[] = [];
-  let quoteMode: QuoteState = 'code';
+  let quoteMode: QuoteState = start?.quoteMode ?? 'code';
   let inBlockComment = false;
   let previousContinues = false;
 
   // Percorre as linhas classificando cada uma para o motor de alinhamento
-  for (const raw of lines) {
+  for (const [index, raw] of lines.entries()) {
     const trimmed = raw.trim();
 
     // Conteúdo de blocos de comentário (<# ... #>) nunca participa do alinhamento
@@ -84,7 +85,7 @@ export function alignPowerShellAssignments (formattedText: string): string {
     // Conteúdo de strings multilinha (here-strings) nunca participa do alinhamento
     if (quoteMode !== 'code') {
       meta.push('other');
-      quoteMode = getQuoteModeAfterLine(raw, quoteMode);
+      quoteMode = getQuoteModeAfterLine(toLexerLine(raw, index, start), quoteMode);
       previousContinues = false;
 
       continue;

@@ -4,8 +4,8 @@ import { buildRangeEdits } from '@tooark/ark-format-shared/edits';
 import { normalizeToLf, trimTrailingWhitespace, reduceBlankLines } from './utils';
 import { alignPowerShellAssignments } from './powerShellAlign';
 import { applyPowerShellSpacing, toPowerShellSpacingConfig } from './powerShellSpacing';
-import { createInitialState, dedentBeforeLine, indentAfterLine } from './powerShellIndent';
-import { getCodePartsOnly, getQuoteModeAfterLine, isBlockCommentEnd, isBlockCommentStart } from './powerShellLex';
+import { createInitialState, dedentBeforeLine, getControlText, indentAfterLine, indentAfterQuotedLine } from './powerShellIndent';
+import { getQuoteModeAfterLine, isBlockCommentEnd, isBlockCommentStart, isHereStringLine, isLiteralQuoteState, toLexerLine } from './powerShellLex';
 
 /**
  * Classe para formatar um intervalo de texto em um documento do Visual Studio Code usando as opções fornecidas.
@@ -38,13 +38,16 @@ export class PowerShellRangeFormatter {
     const rawLines = textLf.split('\n');
     const indentUnit = this.opts.indentStyle === 'tab' ? '\t' : ' '.repeat(Math.max(0, this.opts.indentSize));
     const out: string[] = [];
-    let quoteMode: QuoteState = 'code';
+    // Índices (em out) das linhas que terminam dentro de texto literal: os espaços no fim delas e as
+    // linhas em branco fazem parte do texto.
+    const literalLines = new Set<number>();
+    let quoteMode: QuoteState = this.opts.start?.quoteMode ?? 'code';
     let inBlockComment = false;
 
     // Verifica se a opção de reindentação está desativada.
     if (!this.opts.reindent) {
       // Itera sobre cada linha do texto selecionado
-      for (const raw of rawLines) {
+      for (const [index, raw] of rawLines.entries()) {
         // Bloco de comentário multilinha (<# ... #>): preservado como está. O texto do comentário
         // não é código, então apóstrofos e chaves dentro dele não alteram o estado de aspas.
         if (inBlockComment || (quoteMode === 'code' && isBlockCommentStart(raw.trim()))) {
@@ -54,7 +57,12 @@ export class PowerShellRangeFormatter {
           continue;
         }
 
-        const nextQuoteMode = getQuoteModeAfterLine(raw, quoteMode);
+        const nextQuoteMode = getQuoteModeAfterLine(toLexerLine(raw, index, this.opts.start), quoteMode);
+        const endsInLiteral = isLiteralQuoteState(nextQuoteMode);
+
+        if (endsInLiteral) {
+          literalLines.add(out.length);
+        }
 
         // Preserva conteúdo literal de strings multilinha sem reprocessamento.
         if (quoteMode !== 'code') {
@@ -78,8 +86,10 @@ export class PowerShellRangeFormatter {
           continue;
         }
 
-        // Aplica o espaçamento de acordo com as opções fornecidas.
-        const spaced = applyPowerShellSpacing(trimmedRest, toPowerShellSpacingConfig(this.opts));
+        // Aplica o espaçamento de acordo com as opções fornecidas. Os espaços no fim de uma linha que
+        // abre uma string fazem parte do texto dela; os que vêm depois de `@'` ou `@"` não.
+        const keepTrailing = endsInLiteral && !isHereStringLine(nextQuoteMode);
+        const spaced = applyPowerShellSpacing(keepTrailing ? rest : trimmedRest, toPowerShellSpacingConfig(this.opts));
 
         out.push(leading + spaced);
         quoteMode = nextQuoteMode;
@@ -87,8 +97,8 @@ export class PowerShellRangeFormatter {
 
       // Aplica o trim de espaços em branco e a redução de linhas em branco consecutivas, se necessário.
       let lines = out;
-      lines = trimTrailingWhitespace(lines, this.opts.trimTrailingWhitespace);
-      lines = reduceBlankLines(lines, this.opts.maxConsecutiveBlankLines);
+      lines = trimTrailingWhitespace(lines, this.opts.trimTrailingWhitespace, literalLines);
+      lines = reduceBlankLines(lines, this.opts.maxConsecutiveBlankLines, literalLines);
 
       return this.maybeAlignAssignments(lines.join('\n'));
     }
@@ -98,7 +108,7 @@ export class PowerShellRangeFormatter {
     st.indent = this.opts.baseIndent;
 
     // Itera sobre cada linha do texto selecionado
-    for (const raw of rawLines) {
+    for (const [index, raw] of rawLines.entries()) {
       // Carrega a linha sem espaços à direita para formatação
       const rawTrimmed = raw.trim();
 
@@ -113,12 +123,19 @@ export class PowerShellRangeFormatter {
       }
 
       const lineForFormatting = this.opts.trimTrailingWhitespace ? rawTrimmed : raw.trimStart();
-      const controlText = getCodePartsOnly(raw, quoteMode).trim();
-      const nextQuoteMode = getQuoteModeAfterLine(raw, quoteMode);
+      const lexerLine = toLexerLine(raw, index, this.opts.start);
+      const nextQuoteMode = getQuoteModeAfterLine(lexerLine, quoteMode);
+      const endsInLiteral = isLiteralQuoteState(nextQuoteMode);
 
-      // Preserva conteúdo literal de strings multilinha sem reprocessamento.
+      if (endsInLiteral) {
+        literalLines.add(out.length);
+      }
+
+      // Preserva conteúdo literal de strings multilinha sem reprocessamento. O código que houver na
+      // linha, depois da string, ainda conta para a indentação das linhas seguintes.
       if (quoteMode !== 'code') {
         out.push(raw);
+        indentAfterQuotedLine(lexerLine, quoteMode, nextQuoteMode, st);
         quoteMode = nextQuoteMode;
 
         continue;
@@ -132,10 +149,15 @@ export class PowerShellRangeFormatter {
         continue;
       }
 
+      const controlText = getControlText(raw, quoteMode);
+
       // Aplica a dedentação antes de processar a linha
       dedentBeforeLine(controlText, st);
 
-      const spaced = applyPowerShellSpacing(lineForFormatting, toPowerShellSpacingConfig(this.opts));
+      // Os espaços no fim de uma linha que abre uma string fazem parte do texto dela; os que vêm
+      // depois de `@'` ou `@"` não.
+      const keepTrailing = endsInLiteral && !isHereStringLine(nextQuoteMode);
+      const spaced = applyPowerShellSpacing(keepTrailing ? raw.trimStart() : lineForFormatting, toPowerShellSpacingConfig(this.opts));
 
       // Aplica a indentação de acordo com o estado atual
       const indentStr = indentUnit.repeat(Math.max(0, st.indent));
@@ -148,8 +170,8 @@ export class PowerShellRangeFormatter {
 
     // Aplica o trim de espaços em branco e a redução de linhas em branco consecutivas, se necessário.
     let lines = out;
-    lines = trimTrailingWhitespace(lines, this.opts.trimTrailingWhitespace);
-    lines = reduceBlankLines(lines, this.opts.maxConsecutiveBlankLines);
+    lines = trimTrailingWhitespace(lines, this.opts.trimTrailingWhitespace, literalLines);
+    lines = reduceBlankLines(lines, this.opts.maxConsecutiveBlankLines, literalLines);
 
     return this.maybeAlignAssignments(lines.join('\n'));
   }
@@ -160,6 +182,6 @@ export class PowerShellRangeFormatter {
    * @returns O texto com as atribuições alinhadas, se a opção estiver habilitada; caso contrário, o texto original.
    */
   private maybeAlignAssignments (formatted: string): string {
-    return this.opts.alignAssignments === true ? alignPowerShellAssignments(formatted) : formatted;
+    return this.opts.alignAssignments === true ? alignPowerShellAssignments(formatted, this.opts.start) : formatted;
   }
 }

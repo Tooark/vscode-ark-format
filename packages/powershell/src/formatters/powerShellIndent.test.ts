@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { createInitialState, dedentBeforeLine, indentAfterLine, isLineContinuation } from './powerShellIndent';
+import { createInitialState, dedentBeforeLine, getControlText, indentAfterLine, indentAfterQuotedLine, isLineContinuation } from './powerShellIndent';
 
 describe('isLineContinuation', () => {
   it('detects trailing backtick', () => {
@@ -337,5 +337,78 @@ describe('saldo de chaves em linhas de continuação', () => {
     indentAfterLine('Write-Host `{ `(', st);
     expect(st.indent).toBe(0);
     expect(st.parenStack).toHaveLength(0);
+  });
+});
+
+describe('getControlText', () => {
+  it('mantém só o código da linha', () => {
+    expect(getControlText('  if ($a -eq "x {") { # nota (', 'code')).toBe('if ($a -eq ) {');
+    expect(getControlText('texto { ( |', 'sq')).toBe('');
+    expect(getControlText('fim\' -f $x', 'sq')).toBe('-f $x');
+  });
+
+  it.each([
+    ['fim\')', 'sq', '$_ )'],
+    ['fim" }', 'dq', '$_ }'],
+    ['\'@)', 'hereSq', '$_ )'],
+    ['"@ })', 'hereDq', '$_ })']
+  ] as const)('marca o fechamento que vem depois do fim de uma string: %s', (line, quoteMode, expected) => {
+    expect(getControlText(line, quoteMode)).toBe(expected);
+  });
+
+  it('não marca o fechamento que inicia uma linha de código', () => {
+    expect(getControlText('  }', 'code')).toBe('}');
+    expect(getControlText('  ) -join "x"', 'code')).toBe(') -join');
+  });
+});
+
+describe('indentAfterQuotedLine', () => {
+  it('fecha o parêntese aberto antes da string', () => {
+    const st = createInitialState();
+    indentAfterLine(getControlText('Foo ("a', 'code'), st);
+    expect(st.indent).toBe(1);
+
+    indentAfterQuotedLine('b")', 'dq', 'code', st);
+    expect(st.indent).toBe(0);
+    expect(st.parenStack).toHaveLength(0);
+  });
+
+  it('fecha e abre blocos depois do fim da string', () => {
+    const st = createInitialState();
+    st.indent = 1;
+    indentAfterQuotedLine('b" }', 'dq', 'code', st);
+    expect(st.indent).toBe(0);
+
+    indentAfterQuotedLine('\'@) {', 'hereSq', 'code', st);
+    expect(st.indent).toBe(1);
+  });
+
+  it('conta o código entre duas strings', () => {
+    const st = createInitialState();
+    indentAfterQuotedLine('b\' + @(\'c', 'sq', 'sq', st);
+    expect(st.indent).toBe(1);
+    expect(st.parenStack).toEqual([true]);
+  });
+
+  it('ignora os delimitadores do texto', () => {
+    const st = createInitialState();
+    st.indent = 1;
+    indentAfterQuotedLine('} ) { ( |', 'dq', 'dq', st);
+    expect(st.indent).toBe(1);
+    expect(st.continuation).toBe(false);
+  });
+
+  it('encerra a continuação só quando a string termina', () => {
+    const st = createInitialState();
+    indentAfterLine(getControlText('Test-Foo || "a', 'code'), st);
+    expect(st.continuation).toBe(true);
+
+    indentAfterQuotedLine('b', 'dq', 'dq', st);
+    expect(st.indent).toBe(1);
+    expect(st.continuation).toBe(true);
+
+    indentAfterQuotedLine('c"', 'dq', 'code', st);
+    expect(st.indent).toBe(0);
+    expect(st.continuation).toBe(false);
   });
 });

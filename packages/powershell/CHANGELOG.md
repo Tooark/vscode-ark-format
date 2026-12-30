@@ -4,6 +4,21 @@ All notable changes to the `ark-format-powershell` package are documented here.
 
 🌍 **Languages:** ![USA Flag](https://flagcdn.com/w20/us.png) **English (this file)** · [![Brazil Flag](https://flagcdn.com/w20/br.png) Português](https://github.com/Tooark/vscode-ark-format/blob/main/packages/powershell/CHANGELOG.pt-BR.md)
 
+## 1.2.8 - 2026-12-29
+
+- Package version bumped from `1.2.7` to `1.2.8`.
+- Fix: the text of a multi-line string (`'...'` or `"..."`) was reindented in document formatting, which changed the value: a help text or YAML with lines in column 0 gained spaces. The text is now kept as written.
+- Fix: spaces at the end of lines and repeated blank lines are now kept in the text of multi-line strings and here-strings, in document and selection formatting.
+- Fix: a here-string only ends with `'@` or `"@` in column 0, as in PowerShell. An indented `'@` is text. Before, the rest of the here-string was formatted as code, and the real terminator could be indented, which is a syntax error.
+- Fix: code after the terminator (`'@ | Set-Content demo.yml`) left the following lines unformatted, up to the end of the next here-string or of the file.
+- Fix: a here-string inside `$(...)` in another `@"..."@` closed the outer one. The outer here-string is now kept whole, including the code in its `$(...)`.
+- Fix: a multi-line string that ends in `")` or `" }` left the following lines one level to the right.
+- Fix (selection formatting): a selection that starts inside a string or here-string was formatted as code. The start of the selection is now checked against the lines before it, even with `rangeFormatting.useDocumentContext` off.
+- Code inside a multi-line `"$(...)"` still follows the block it is in, in document formatting.
+- Example `samples/example.complex.ps1` with these cases.
+- New regression tests for the document and selection formatters, the lexer, the indentation state, the alignment of assignments and the start of a selection.
+- Details: [notes/powershell1.2.8.md](https://raw.githubusercontent.com/Tooark/vscode-ark-format/main/notes/powershell1.2.8.md)
+
 ## 1.2.7 - 2026-12-09
 
 - Package version bumped from `1.2.6` to `1.2.7`.

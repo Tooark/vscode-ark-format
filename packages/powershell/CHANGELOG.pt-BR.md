@@ -4,6 +4,21 @@ Todas as mudanças relevantes do pacote `ark-format-powershell` estão documenta
 
 🌍 **Idiomas:** [![USA Flag](https://flagcdn.com/w20/us.png) English](https://github.com/Tooark/vscode-ark-format/blob/main/packages/powershell/CHANGELOG.md) · ![Brazil Flag](https://flagcdn.com/w20/br.png) **Português (este arquivo)**
 
+## 1.2.8 - 2026-12-29
+
+- Versão do pacote atualizada de `1.2.7` para `1.2.8`.
+- Correção: o texto de uma string multilinha (`'...'` ou `"..."`) era reindentado na formatação de documento, o que alterava o valor: um texto de ajuda ou um YAML com linhas na coluna 0 ganhava espaços. O texto passa a ser mantido como foi escrito.
+- Correção: os espaços no fim das linhas e as linhas em branco repetidas passam a ser mantidos no texto de strings multilinha e de here-strings, na formatação de documento e de seleção.
+- Correção: uma here-string só termina com `'@` ou `"@` na coluna 0, como no PowerShell. Um `'@` recuado é texto. Antes, o restante da here-string era formatado como código, e o terminador verdadeiro podia ser recuado, o que é um erro de sintaxe.
+- Correção: o código depois do terminador (`'@ | Set-Content demo.yml`) deixava sem formatação as linhas seguintes, até o fim da próxima here-string ou do arquivo.
+- Correção: uma here-string dentro de `$(...)` em outra `@"..."@` fechava a de fora. A here-string de fora passa a ser mantida inteira, inclusive o código do `$(...)` dela.
+- Correção: uma string multilinha que termina em `")` ou `" }` deixava as linhas seguintes um nível à direita.
+- Correção (formatação de seleção): uma seleção que começa dentro de uma string ou here-string era formatada como código. O início da seleção passa a ser conferido com as linhas anteriores, mesmo com `rangeFormatting.useDocumentContext` desligado.
+- O código dentro de `"$(...)"` multilinha continua acompanhando o bloco em que está, na formatação de documento.
+- Exemplo `samples/example.complex.ps1` com esses casos.
+- Novos testes de regressão para os formatadores de documento e de seleção, o lexer, o estado de indentação, o alinhamento de atribuições e o início de uma seleção.
+- Detalhes: [notes/powershell1.2.8.md](https://raw.githubusercontent.com/Tooark/vscode-ark-format/main/notes/powershell1.2.8.md)
+
 ## 1.2.7 - 2026-12-09
 
 - Versão do pacote atualizada de `1.2.6` para `1.2.7`.

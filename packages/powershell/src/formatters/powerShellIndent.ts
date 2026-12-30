@@ -1,6 +1,7 @@
 import { hasContinuationLine } from '@tooark/ark-format-shared/indent';
-import { isFullLineComment, isShebang } from './powerShellLex';
-import { IndentState } from './types';
+import { getCodePartsOnly, isFullLineComment, isShebang } from './powerShellLex';
+import { IndentState, QuoteState } from './types';
+import { updateIndentAfterLineWithContinuation } from './utils';
 
 /**
  * Função para calcular o saldo de um par de delimitadores em uma linha (aberturas menos fechamentos).
@@ -217,5 +218,40 @@ export function indentAfterLine (trimmed: string, st: IndentState): void {
   if (st.continuation) {
     st.indent = Math.max(0, st.indent - 1);
     st.continuation = false;
+  }
+}
+
+/**
+ * Função para obter o texto de controle de uma linha: apenas o código, sem strings e comentários.
+ * Em uma linha que começa dentro de uma string, um fechamento logo depois dela (`fim')`, `'@)`) não
+ * está no início da linha e não alinha a linha com a que abriu o bloco. Um marcador no lugar da
+ * string faz com que ele só conte no saldo.
+ * @param raw A linha original (sem trim).
+ * @param quoteMode O estado de aspas vindo da linha anterior.
+ * @returns O texto de controle, já trimado.
+ */
+export function getControlText (raw: string, quoteMode: QuoteState): string {
+  const code = getCodePartsOnly(raw, quoteMode).trim();
+
+  return quoteMode !== 'code' && /^[)}]/.test(code) ? `$_ ${code}` : code;
+}
+
+/**
+ * Função para atualizar o estado de indentação depois de uma linha que começa dentro de uma string
+ * multilinha e que, por isso, não passa pelas regras normais. O código que houver nela, depois da
+ * string ou entre duas strings, conta para a indentação das linhas seguintes.
+ * @param raw A linha original (sem trim).
+ * @param quoteMode O estado de aspas vindo da linha anterior.
+ * @param nextQuoteMode O estado de aspas depois da linha.
+ * @param st O estado atual de indentação.
+ */
+export function indentAfterQuotedLine (raw: string, quoteMode: QuoteState, nextQuoteMode: QuoteState, st: IndentState): void {
+  const controlText = getControlText(raw, quoteMode);
+
+  // Quando a string termina na linha, uma continuação pendente também termina
+  if (nextQuoteMode === 'code') {
+    updateIndentAfterLineWithContinuation(controlText, st, indentAfterLine);
+  } else {
+    indentAfterLine(controlText, st);
   }
 }

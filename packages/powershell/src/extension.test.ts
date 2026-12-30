@@ -114,7 +114,7 @@ describe('provider de intervalo', () => {
     expect(range.provideDocumentRangeFormattingEdits(document, selection, editorOptions, token)).toEqual([]);
   });
 
-  it('reindenta a seleção usando o contexto das linhas anteriores (computeBaseIndent)', () => {
+  it('reindenta a seleção usando o contexto das linhas anteriores (computeSelectionContext)', () => {
     const { range } = activateWith({ 'rangeFormatting.reindent': true });
     const document = makeDocument('if ($true) {\nWrite-Host "hi"\n}', 'Write-Host "hi"');
     const selection = { start: { line: 1, character: 0 }, end: { line: 1, character: 15 } };
@@ -178,5 +178,62 @@ describe('provider de intervalo: contexto após bloco de comentário', () => {
     // function { +1 e if { +1: o texto do bloco de comentário não participa do contexto
     expect(edits.length).toBe(1);
     expect(edits[0].newText).toBe('    Write-Host "hi"');
+  });
+});
+
+describe('provider de intervalo: seleção que começa dentro de uma string', () => {
+  /** Formata as linhas `first` a `last` de um documento, com a seleção a partir da coluna `character`. */
+  function formatLines (lines: string[], first: number, last: number, settings: Record<string, unknown> = {}, character = 0) {
+    const { range } = activateWith(settings);
+    const selected = [lines[first].slice(character), ...lines.slice(first + 1, last + 1)].join('\n');
+    const selection = { start: { line: first, character }, end: { line: last, character: lines[last].length } };
+    const edits = range.provideDocumentRangeFormattingEdits(makeDocument(lines.join('\n'), selected), selection, editorOptions, token);
+
+    return edits.length === 0 ? selected : edits[0].newText;
+  }
+
+  const variants: Array<[string, Record<string, unknown>]> = [
+    ['padrão', {}],
+    ['reindent', { 'rangeFormatting.reindent': true }],
+    ['reindent sem o contexto do documento', { 'rangeFormatting.reindent': true, 'rangeFormatting.useDocumentContext': false }],
+    ['alignAssignments', { alignAssignments: true }],
+    ['reindent e alignAssignments', { 'rangeFormatting.reindent': true, alignAssignments: true }]
+  ];
+  const text = ['$a = 1', '$longo   =   2', '    x{   ', '', '', '', 'fim'];
+
+  describe.each(variants)('%s', (_name, settings) => {
+    it.each([
+      ['here-string @\'', '  $t = @\'', '\'@'],
+      ['here-string @"', '  $t = @"', '"@'],
+      ['string de aspas simples', '  $t = \'a', '\''],
+      ['string de aspas duplas', '  $t = "a', '"'],
+      ['string dentro de "$(...)"', '  $t = "a $(\'b', '\')"']
+    ])('preserva o texto: %s', (_kind, open, close) => {
+      const lines = ['function Test {', open, ...text, close, '}'];
+
+      expect(formatLines(lines, 2, 8, settings)).toBe(text.join('\n'));
+    });
+
+    it('preserva o texto quando a seleção começa no meio de uma linha', () => {
+      // Selecionado a partir de `'@`, o terminador recuado continua sendo texto
+      const lines = ['$t = @\'', '  \'@   ', 'nome   =   1', '\'@'];
+
+      expect(formatLines(lines, 1, 2, settings, 2)).toBe('\'@   \nnome   =   1');
+      // A string começa na linha da seleção, antes dela
+      expect(formatLines(['$t = \'a   b   ', '$c   =   1', '\''], 0, 1, settings, 8)).toBe('  b   \n$c   =   1');
+    });
+  });
+
+  it('formata o código da seleção depois do fim da string', () => {
+    const lines = ['function Test {', '  Foo ("a', 'b   ', 'c")', 'Write-Host   1', '}'];
+
+    expect(formatLines(lines, 2, 4)).toBe('b   \nc")\nWrite-Host 1');
+    expect(formatLines(lines, 4, 4, { 'rangeFormatting.reindent': true })).toBe('  Write-Host 1');
+  });
+
+  it('conta o código depois do terminador de uma here-string no contexto', () => {
+    const lines = ['function Test {', '  if ($x -eq @\'', 'a', '\'@) {', 'Write-Host 1', '  }', '}'];
+
+    expect(formatLines(lines, 4, 4, { 'rangeFormatting.reindent': true })).toBe('    Write-Host 1');
   });
 });
